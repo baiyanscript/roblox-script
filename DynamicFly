@@ -1,0 +1,1573 @@
+local MAX_SPEED = 10000000
+local SETTINGS_FILE = "dynamicfly"
+local FONT_MAIN = "rbxassetid://16658221428"
+local FONT_INPUT = "rbxassetid://16658237174"
+local SPRITES = "rbxasset://LuaPackages/Packages/_Index/FoundationImages/FoundationImages/SpriteSheets/img_set_1x_"
+local CFLY_ON_ICON = "rbxassetid://94076236078862"
+local CFLY_OFF_ICON = "rbxassetid://127719878790915"
+
+getgenv().DFL = true
+
+----------------------------------------------------------------------
+-- Settings
+----------------------------------------------------------------------
+local keys = {} -- action name -> Enum.KeyCode
+local saved
+
+if isfile and readfile and isfile(SETTINGS_FILE) then
+	local lines = string.split(readfile(SETTINGS_FILE), "\n")
+	for i, line in ipairs(lines) do
+		lines[i] = line:match("^%s*(.-)%s*$")
+	end
+	if #lines >= 10 then
+		saved = {
+			gain = tonumber(lines[1]),
+			keys = {
+				fly = lines[2],
+				theme = lines[3],
+				minii = lines[4],
+				close = lines[5],
+				cfly = lines[10],
+			},
+			speed = tonumber(lines[6]),
+			dscale = tonumber(lines[7]),
+			tscale = tonumber(lines[8]),
+			dark = lines[9] == "true",
+		}
+	end
+end
+
+-- Copy of `defaults` with every value from `overrides` whose type matches.
+local function merge(defaults, overrides)
+	local result = table.clone(defaults)
+	if type(overrides) == "table" then
+		for key, value in pairs(overrides) do
+			if type(value) == type(defaults[key]) then
+				result[key] = type(value) == "table" and merge(defaults[key], value) or value
+			end
+		end
+	end
+	return result
+end
+
+getgenv().DFLC = merge(
+	merge({
+		speed = 32, -- studs per second
+		gain = 1, -- acceleration multiplier
+		dscale = 2, -- UI scale on desktop
+		tscale = 1, -- UI scale on touch devices
+		dark = false,
+		keys = { fly = "F", minii = "M", theme = "T", close = "X", cfly = "C" },
+	}, saved),
+	getgenv().DFLC
+)
+local config = getgenv().DFLC
+config.speed = math.clamp(config.speed, 1, MAX_SPEED)
+
+for action, default in pairs({ fly = "F", minii = "M", theme = "T", close = "X", cfly = "C" }) do
+	local ok, keyCode = pcall(function()
+		return Enum.KeyCode[config.keys[action]]
+	end)
+	-- movement keys cannot be used as hotkeys
+	if ok and keyCode and not ({ W = true, A = true, S = true, D = true, Q = true, E = true })[keyCode.Name] then
+		keys[action] = keyCode
+	else
+		keys[action] = Enum.KeyCode[default]
+	end
+	config.keys[action] = keys[action].Name
+end
+
+----------------------------------------------------------------------
+-- State
+----------------------------------------------------------------------
+local gui = {}
+local hovering = false
+local tooltipShown = false
+local uiVisible = true
+local uiScale = 1
+local hoverId = 0
+local isDark = false
+local themeBusy = false
+local UP = Vector3.new(0, 1, 0)
+local character, rootPart, humanoid
+local startCamera = workspace.CurrentCamera
+local attachment, linearVelocity, alignOrientation
+local cframeFly = false
+local velocity = Vector3.zero
+local headAnchored = false
+local connections = {}
+local characterId = 0
+local closed = false
+
+local held = {
+	[Enum.KeyCode.W] = false,
+	[Enum.KeyCode.A] = false,
+	[Enum.KeyCode.S] = false,
+	[Enum.KeyCode.D] = false,
+	[Enum.KeyCode.Q] = false,
+	[Enum.KeyCode.E] = false,
+}
+
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Players = game:GetService("Players")
+local CoreGui = game:GetService("CoreGui")
+local GuiService = game:GetService("GuiService")
+
+local function track(connection)
+	table.insert(connections, connection)
+end
+
+----------------------------------------------------------------------
+-- GUI
+----------------------------------------------------------------------
+local rgb = Color3.fromRGB
+
+local function font(asset, weight)
+	return Font.new(asset, Enum.FontWeight[weight], Enum.FontStyle.Normal)
+end
+
+local function create(class, parent, props)
+	local object = Instance.new(class, parent)
+	for name, value in pairs(props) do
+		object[name] = value
+	end
+	return object
+end
+
+gui.main = create("ScreenGui", CoreGui, {
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	ResetOnSpawn = false,
+})
+gui.window = create("Frame", gui.main, {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Size = UDim2.new(0, 260, 0, 180),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+	BackgroundTransparency = 1,
+})
+gui.header = create("Frame", gui.window, {
+	BackgroundColor3 = rgb(250, 250, 250),
+	Size = UDim2.new(1, 0, 0, 30),
+})
+gui.headerCorner = create("UICorner", gui.header, {
+	BottomRightRadius = UDim.new(0, 0),
+	BottomLeftRadius = UDim.new(0, 0),
+	TopRightRadius = UDim.new(0, 10),
+	TopLeftRadius = UDim.new(0, 10),
+})
+gui.headerLine = create("Frame", gui.header, {
+	BorderSizePixel = 0,
+	BackgroundColor3 = rgb(125, 185, 250),
+	AnchorPoint = Vector2.new(0, 1),
+	Size = UDim2.new(1, 0, 0, 1),
+	Position = UDim2.new(0, 0, 1, 0),
+})
+gui.closeButton = create("ImageButton", gui.header, {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.new(0, 20, 1, -10),
+	Position = UDim2.new(1, -10, 0, 5),
+})
+gui.closeIcon = create("ImageLabel", gui.closeButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://10747384394",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.minimizeButton = create("ImageButton", gui.header, {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.new(0, 20, 1, -10),
+	Position = UDim2.new(1, -30, 0, 5),
+})
+gui.minimizeIcon = create("ImageLabel", gui.minimizeButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://132074270367510",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.themeButton = create("ImageButton", gui.header, {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.new(0, 20, 1, -10),
+	Position = UDim2.new(1, -50, 0, 5),
+})
+gui.lightIcon = create("ImageLabel", gui.themeButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://139232691165198",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.syncIcon = create("ImageLabel", gui.themeButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://121221641564933",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	ImageTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.darkIcon = create("ImageLabel", gui.themeButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://98353636264918",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	ImageTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.titleHolder = create("Frame", gui.header, {
+	Size = UDim2.new(0, 110, 1, 0),
+	BackgroundTransparency = 1,
+})
+gui.cflyButton = create("ImageButton", gui.header, {
+	BackgroundTransparency = 1,
+	AnchorPoint = Vector2.new(1, 0),
+	Size = UDim2.new(0, 20, 1, -10),
+	Position = UDim2.new(1, -70, 0, 5),
+})
+gui.cflyIcon = create("ImageLabel", gui.cflyButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	ImageColor3 = rgb(135, 140, 155),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = "rbxassetid://127719878790915",
+	Size = UDim2.new(0, 15, 1, 0),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.title = create("TextLabel", gui.titleHolder, {
+	TextSize = 12,
+	BackgroundColor3 = rgb(255, 255, 255),
+	FontFace = font(FONT_MAIN, "Medium"),
+	TextColor3 = rgb(25, 25, 25),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(0, 110, 1, 0),
+	Text = "Dynamic Fly",
+})
+gui.titlePadding = create("UIPadding", gui.title, {
+	PaddingLeft = UDim.new(0, 20),
+})
+gui.titleIcon = create("ImageLabel", gui.titleHolder, {
+	ScaleType = Enum.ScaleType.Fit,
+	BackgroundColor3 = rgb(255, 255, 255),
+	AnchorPoint = Vector2.new(0, 0.5),
+	Image = "rbxassetid://123791376316209",
+	Size = UDim2.new(0, 20, 0, 20),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0, 10, 0.5, 0),
+})
+gui.body = create("Frame", gui.window, {
+	ZIndex = 0,
+	BackgroundColor3 = rgb(255, 255, 255),
+	Size = UDim2.new(1, 0, 1, 0),
+})
+gui.bodyCorner = create("UICorner", gui.body, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.speedCard = create("Frame", gui.body, {
+	BackgroundColor3 = rgb(250, 250, 255),
+	Size = UDim2.new(0, 240, 0, 60),
+	Position = UDim2.new(0, 10, 0, 40),
+})
+gui.speedCardCorner = create("UICorner", gui.speedCard, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.speedCardShadow = create("UIShadow", gui.speedCard, {
+	BlurRadius = UDim.new(0, 5),
+	Transparency = 0.5,
+	Color = rgb(200, 200, 200),
+})
+gui.speedCardStroke = create("UIStroke", gui.speedCard, {
+	Color = rgb(235, 240, 245),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.speedHint = create("TextLabel", gui.speedCard, {
+	TextWrapped = true,
+	TextSize = 10,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	FontFace = font(FONT_INPUT, "SemiBold"),
+	TextColor3 = rgb(25, 25, 25),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 0, 10),
+	Text = "Enter Your Max Flight Speed Below Here",
+	Position = UDim2.new(0, 15, 0, 10),
+})
+gui.speedBox = create("TextBox", gui.speedCard, {
+	TextXAlignment = Enum.TextXAlignment.Left,
+	PlaceholderColor3 = rgb(75, 90, 90),
+	TextWrapped = true,
+	TextSize = 14,
+	TextColor3 = rgb(25, 25, 25),
+	BackgroundColor3 = rgb(255, 255, 255),
+	FontFace = font(FONT_INPUT, "SemiBold"),
+	PlaceholderText = "Default Speed: 32 SPS",
+	Size = UDim2.new(0, 220, 0, 25),
+	Position = UDim2.new(0, 10, 0, 25),
+	ClearTextOnFocus = false,
+	Text = tostring(math.clamp(config.speed, 1, MAX_SPEED)),
+})
+gui.speedBoxPadding = create("UIPadding", gui.speedBox, {
+	PaddingLeft = UDim.new(0, 10),
+})
+gui.speedBoxShadow = create("UIShadow", gui.speedBox, {
+	BlurRadius = UDim.new(0, 5),
+	Transparency = 0.75,
+	Spread = UDim2.new(0, 5, 0, 5),
+	Color = rgb(200, 200, 200),
+})
+gui.speedBoxCorner = create("UICorner", gui.speedBox, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.speedBoxStroke = create("UIStroke", gui.speedBox, {
+	Color = rgb(170, 200, 250),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Inner,
+})
+gui.bodyShadow = create("UIShadow", gui.body, {
+	BlurRadius = UDim.new(0, 5),
+	Spread = UDim2.new(0, 5, 0, 5),
+	Transparency = 0.75,
+	Color = rgb(255, 255, 255),
+})
+gui.controls = create("Frame", gui.body, {
+	AnchorPoint = Vector2.new(0, 1),
+	Size = UDim2.new(0, 240, 0, 30),
+	Position = UDim2.new(0, 10, 1, -40),
+	BackgroundTransparency = 1,
+})
+gui.speedLabel = create("TextLabel", gui.controls, {
+	TextWrapped = true,
+	TextSize = 15,
+	BackgroundColor3 = rgb(245, 245, 250),
+	FontFace = font(FONT_MAIN, "Medium"),
+	TextColor3 = rgb(100, 120, 120),
+	Size = UDim2.new(0, 95, 1, 0),
+	Text = (math.clamp(config.speed, 1, MAX_SPEED) .. " SPS"),
+})
+gui.speedLabelCorner = create("UICorner", gui.speedLabel, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.speedLabelShadow = create("UIShadow", gui.speedLabel, {
+	BlurRadius = UDim.new(0, 5),
+	Transparency = 0.5,
+	Color = rgb(200, 200, 200),
+})
+gui.speedLabelStroke = create("UIStroke", gui.speedLabel, {
+	Color = rgb(230, 235, 240),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.flyButton = create("TextButton", gui.controls, {
+	TextTransparency = 1,
+	TextSize = 1,
+	LayoutOrder = 1,
+	TextColor3 = rgb(0, 0, 0),
+	BackgroundColor3 = rgb(255, 255, 255),
+	FontFace = font(FONT_MAIN, "Medium"),
+	Size = UDim2.new(0, 135, 1, 0),
+	Text = "",
+})
+gui.flyButtonCorner = create("UICorner", gui.flyButton, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.flyGradient = create("UIGradient", gui.flyButton, {
+	Rotation = -90,
+	Color = ColorSequence.new({ColorSequenceKeypoint.new(0, rgb(50, 120, 255)), ColorSequenceKeypoint.new(1, rgb(75, 150, 250))}),
+})
+gui.flyText = create("TextLabel", gui.flyButton, {
+	TextWrapped = true,
+	TextSize = 12,
+	FontFace = font(FONT_MAIN, "SemiBold"),
+	TextColor3 = rgb(255, 255, 255),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(0, 30, 1, 0),
+	Text = "Fly",
+	Position = UDim2.new(0, 60, 0, 0),
+})
+gui.flyIcon = create("ImageLabel", gui.flyButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	Image = "rbxassetid://81946403257523",
+	Size = UDim2.new(0, 20, 1, 0),
+	Visible = true,
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0, 45, 0, 0),
+})
+gui.unflyIcon = create("ImageLabel", gui.flyButton, {
+	ScaleType = Enum.ScaleType.Fit,
+	Image = "rbxassetid://134591143272378",
+	Size = UDim2.new(0, 20, 1, 0),
+	Visible = false,
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0, 40, 0, 0),
+})
+gui.flyButtonStroke = create("UIStroke", gui.flyButton, {
+	Color = rgb(75, 150, 250),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.flyButtonShadow = create("UIShadow", gui.flyButton, {
+	BlurRadius = UDim.new(0, 5),
+	Transparency = 0.5,
+	Color = rgb(75, 150, 250),
+})
+gui.controlsLayout = create("UIListLayout", gui.controls, {
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	HorizontalFlex = Enum.UIFlexAlignment.SpaceBetween,
+	Wraps = true,
+	VerticalAlignment = Enum.VerticalAlignment.Center,
+	SortOrder = Enum.SortOrder.LayoutOrder,
+	ItemLineAlignment = Enum.ItemLineAlignment.Center,
+	FillDirection = Enum.FillDirection.Horizontal,
+})
+gui.footer = create("Frame", gui.window, {
+	BackgroundColor3 = rgb(250, 250, 250),
+	AnchorPoint = Vector2.new(0, 1),
+	Size = UDim2.new(1, 0, 0, 30),
+	Position = UDim2.new(0, 0, 1, 0),
+})
+gui.footerCorner = create("UICorner", gui.footer, {
+	BottomRightRadius = UDim.new(0, 10),
+	BottomLeftRadius = UDim.new(0, 10),
+	TopRightRadius = UDim.new(0, 0),
+	TopLeftRadius = UDim.new(0, 0),
+})
+gui.footerLine = create("Frame", gui.footer, {
+	BorderSizePixel = 0,
+	BackgroundColor3 = rgb(240, 240, 245),
+	Size = UDim2.new(1, 0, 0, 1),
+})
+gui.creditHolder = create("Frame", gui.footer, {
+	Size = UDim2.new(0, 140, 1, 0),
+	BackgroundTransparency = 1,
+})
+gui.credit = create("TextLabel", gui.creditHolder, {
+	TextSize = 10,
+	FontFace = font(FONT_MAIN, "Regular"),
+	TextColor3 = rgb(135, 140, 150),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(0, 150, 1, 0),
+	Text = "Made By aabbaaii13 On Discord",
+})
+gui.creditPadding = create("UIPadding", gui.credit, {
+	PaddingLeft = UDim.new(0, 20),
+})
+gui.creditIcon = create("ImageLabel", gui.creditHolder, {
+	ScaleType = Enum.ScaleType.Fit,
+	Image = "rbxassetid://94889139523897",
+	Size = UDim2.new(0, 10, 1, 0),
+	BackgroundTransparency = 1,
+	Position = UDim2.new(0, 15, 0, 0),
+})
+gui.versionHolder = create("Frame", gui.footer, {
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 1,
+})
+gui.version = create("TextLabel", gui.versionHolder, {
+	TextWrapped = true,
+	TextSize = 10,
+	BackgroundColor3 = rgb(235, 240, 255),
+	FontFace = font(FONT_MAIN, "Medium"),
+	TextColor3 = rgb(75, 150, 255),
+	AnchorPoint = Vector2.new(1, 0.5),
+	Size = UDim2.new(0, 30, 0, 15),
+	Text = "V1.0.0",
+	Position = UDim2.new(1, 0, 0.5, 0),
+})
+gui.versionStroke = create("UIStroke", gui.version, {
+	Color = rgb(220, 230, 250),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+})
+gui.versionCorner = create("UICorner", gui.version, {
+	CornerRadius = UDim.new(0, 5),
+})
+gui.versionPadding = create("UIPadding", gui.versionHolder, {
+	PaddingRight = UDim.new(0, 10),
+})
+gui.scale = create("UIScale", gui.main, {
+	Scale = uiScale,
+})
+gui.flying = create("BoolValue", gui.main, {
+	Value = false,
+})
+gui.windowDrag = create("UIDragDetector", gui.window, {
+	BoundingBehavior = Enum.UIDragDetectorBoundingBehavior.EntireObject,
+	BoundingUI = gui.main,
+})
+gui.topbarGui = create("ScreenGui", CoreGui, {
+	IgnoreGuiInset = true,
+	Enabled = false,
+	ScreenInsets = Enum.ScreenInsets.TopbarSafeInsets,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	ResetOnSpawn = false,
+})
+gui.tooltip = create("CanvasGroup", gui.topbarGui, {
+	Size = UDim2.new(0, 144, 0, 97),
+	Position = UDim2.new(0, -42, 0, 52),
+	BackgroundTransparency = 1,
+	GroupTransparency = 1,
+})
+gui.tooltipShadow = create("ImageLabel", gui.tooltip, {
+	SliceCenter = Rect.new(12, 12, 13, 13),
+	ScaleType = Enum.ScaleType.Slice,
+	ImageTransparency = 0.5,
+	ImageColor3 = rgb(0, 0, 0),
+	Image = SPRITES .. "1.png",
+	ImageRectSize = Vector2.new(25, 25),
+	Size = UDim2.new(0, 106, 0, 92),
+	Visible = false,
+	BackgroundTransparency = 1,
+	ImageRectOffset = Vector2.new(190, 486),
+	Position = UDim2.new(0, 0, 0, 5),
+})
+gui.tooltipArrow = create("ImageLabel", gui.tooltip, {
+	ImageColor3 = rgb(39, 41, 48),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Image = SPRITES .. "1.png",
+	ImageRectSize = Vector2.new(16, 8),
+	Size = UDim2.new(0, 16, 0, 8),
+	BackgroundTransparency = 1,
+	Rotation = 180,
+	ImageRectOffset = Vector2.new(260, 440),
+	Position = UDim2.new(0.5, 0, 0, 4),
+})
+gui.tooltipBody = create("Frame", gui.tooltip, {
+	BackgroundColor3 = rgb(39, 41, 48),
+	AutomaticSize = Enum.AutomaticSize.XY,
+	Position = UDim2.new(0, 4, 0, 7),
+})
+gui.tooltipCorner = create("UICorner", gui.tooltipBody, {
+	CornerRadius = UDim.new(0, 8),
+})
+gui.tooltipKeyBox = create("ImageLabel", gui.tooltipBody, {
+	LayoutOrder = 1,
+	SliceCenter = Rect.new(10, 9, 25, 25),
+	ScaleType = Enum.ScaleType.Slice,
+	ImageTransparency = 0.84,
+	ImageColor3 = rgb(208, 217, 251),
+	Image = SPRITES .. "4.png",
+	ImageRectSize = Vector2.new(36, 36),
+	Size = UDim2.new(0, 115, 0, 36),
+	BackgroundTransparency = 1,
+	ImageRectOffset = Vector2.new(340, 76),
+})
+gui.tooltipKeyText = create("TextLabel", gui.tooltipKeyBox, {
+	TextSize = 15,
+	FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium, Enum.FontStyle.Normal),
+	TextColor3 = rgb(213, 215, 221),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 1, 0),
+	Text = ("LeftControl + " .. keys.minii.Name),
+	Position = UDim2.new(0, 0, 0, -1),
+})
+gui.tooltipPadding = create("UIPadding", gui.tooltipBody, {
+	PaddingTop = UDim.new(0, 12),
+	PaddingRight = UDim.new(0, 12),
+	PaddingLeft = UDim.new(0, 12),
+	PaddingBottom = UDim.new(0, 12),
+})
+gui.tooltipLayout = create("UIListLayout", gui.tooltipBody, {
+	HorizontalAlignment = Enum.HorizontalAlignment.Center,
+	Padding = UDim.new(0, 8),
+	SortOrder = Enum.SortOrder.LayoutOrder,
+})
+gui.tooltipTitle = create("TextLabel", gui.tooltipBody, {
+	TextWrapped = true,
+	TextSize = 15,
+	FontFace = Font.new("rbxasset://fonts/families/BuilderSans.json", Enum.FontWeight.Medium, Enum.FontStyle.Normal),
+	TextColor3 = rgb(247, 247, 248),
+	BackgroundTransparency = 1,
+	RichText = true,
+	Size = UDim2.new(0, 74, 0, 16),
+	Text = "DFly",
+})
+
+-- Sit next to Roblox's own topbar buttons when that container exists.
+local topbarParent
+do
+	local playerGui = Players.LocalPlayer.PlayerGui
+	local holders = playerGui:FindFirstChild("TopbarStandard") and playerGui.TopbarStandard:FindFirstChild("Holders")
+	topbarParent = holders and playerGui.TopbarStandard.Holders:FindFirstChild("Left") or gui.topbarGui
+end
+
+gui.topbarButton = create("TextButton", topbarParent, {
+	TextWrapped = true,
+	TextSize = 32,
+	AutoButtonColor = false,
+	TextColor3 = rgb(255, 255, 255),
+	BackgroundColor3 = rgb(18, 18, 21),
+	FontFace = Font.new("rbxasset://fonts/families/Nunito.json", Enum.FontWeight.SemiBold, Enum.FontStyle.Normal),
+	BackgroundTransparency = 0.08,
+	Size = UDim2.new(0, 44, 0, 44),
+	Text = "D",
+	Visible = false,
+	Position = UDim2.new(0, 8, 0, 12),
+})
+gui.topbarCorner = create("UICorner", gui.topbarButton, {
+	CornerRadius = UDim.new(1, 0),
+})
+gui.topbarHover = create("Frame", gui.topbarButton, {
+	Visible = false,
+	BackgroundColor3 = rgb(208, 217, 251),
+	Size = UDim2.new(1, 0, 1, 0),
+	BackgroundTransparency = 0.92,
+})
+gui.topbarHoverCorner = create("UICorner", gui.topbarHover, {
+	CornerRadius = UDim.new(1, 0),
+})
+gui.popupGui = create("ScreenGui", gui.main, {
+	IgnoreGuiInset = true,
+	ScreenInsets = Enum.ScreenInsets.None,
+	ClipToDeviceSafeArea = false,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+gui.popup = create("Frame", gui.popupGui, {
+	BackgroundColor3 = rgb(35, 35, 45),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Size = UDim2.new(0, 250, 0, 130),
+	Position = UDim2.new(0.5, 0, 0.5, 0),
+})
+gui.popupCorner = create("UICorner", gui.popup, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.popupShadow = create("UIShadow", gui.popup, {})
+gui.shadowDefaults = {Transparency = gui.popupShadow.Transparency, Spread = gui.popupShadow.Spread}
+gui.popupShadow.BlurRadius = UDim.new(0, 10)
+gui.popupShadow.Color = rgb(35, 35, 45)
+gui.popupMessage = create("TextLabel", gui.popup, {
+	TextWrapped = true,
+	TextSize = 11,
+	BackgroundColor3 = rgb(25, 25, 35),
+	FontFace = font(FONT_MAIN, "Medium"),
+	TextColor3 = rgb(220, 225, 225),
+	Size = UDim2.new(1, -20, 0, 40),
+	Text = "This Action Is Going To Destroy The User Interface\nDynamic Fly Will Get Disabled After The Destruction",
+	LayoutOrder = 1,
+	Position = UDim2.new(0, 10, 0, 40),
+})
+gui.popupMessageShadow = create("UIShadow", gui.popupMessage, {
+	BlurRadius = UDim.new(0, 10),
+	Color = rgb(25, 25, 35),
+})
+gui.popupMessageCorner = create("UICorner", gui.popupMessage, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.popupMessageStroke = create("UIStroke", gui.popupMessage, {
+	Color = rgb(240, 240, 240),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.confirmButton = create("TextButton", gui.popup, {
+	TextWrapped = true,
+	TextSize = 15,
+	TextColor3 = rgb(200, 200, 200),
+	BackgroundColor3 = rgb(55, 55, 65),
+	FontFace = font(FONT_MAIN, "Bold"),
+	Size = UDim2.new(0, 110, 0, 30),
+	LayoutOrder = 2,
+	Text = "Close It Now",
+	Position = UDim2.new(0, 10, 0, 90),
+})
+gui.confirmCorner = create("UICorner", gui.confirmButton, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.confirmGradient = create("UIGradient", gui.confirmButton, {
+	Rotation = -90,
+	Color = ColorSequence.new({ColorSequenceKeypoint.new(0, rgb(50, 120, 255)), ColorSequenceKeypoint.new(1, rgb(75, 150, 250))}),
+})
+gui.confirmStroke = create("UIStroke", gui.confirmButton, {
+	Color = rgb(75, 150, 250),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.confirmText = create("TextLabel", gui.confirmButton, {
+	TextWrapped = true,
+	TextSize = 15,
+	FontFace = font(FONT_MAIN, "SemiBold"),
+	TextColor3 = rgb(255, 255, 255),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 1, 0),
+	Text = "Close It Now",
+})
+gui.confirmShadow = create("UIShadow", gui.confirmButton, {
+	BlurRadius = UDim.new(0, 10),
+	Color = rgb(55, 55, 65),
+})
+gui.popupHeader = create("Frame", gui.popup, {
+	BackgroundColor3 = rgb(25, 25, 35),
+	Size = UDim2.new(1, 0, 0, 30),
+})
+gui.popupHeaderCorner = create("UICorner", gui.popupHeader, {
+	BottomRightRadius = UDim.new(0, 0),
+	BottomLeftRadius = UDim.new(0, 0),
+	TopRightRadius = UDim.new(0, 10),
+	TopLeftRadius = UDim.new(0, 10),
+})
+gui.popupTitle = create("TextLabel", gui.popupHeader, {
+	TextWrapped = true,
+	TextSize = 15,
+	FontFace = font(FONT_MAIN, "SemiBold"),
+	TextColor3 = rgb(220, 225, 225),
+	BackgroundTransparency = 1,
+	Size = UDim2.new(1, 0, 1, 0),
+	Text = "Do You Wanna Close The Interface Now?",
+})
+gui.popupHeaderShadow = create("UIShadow", gui.popupHeader, {
+	BlurRadius = UDim.new(0, 5),
+	Color = rgb(25, 25, 35),
+})
+gui.popupHeaderLine = create("Frame", gui.popupHeader, {
+	BorderSizePixel = 0,
+	BackgroundColor3 = rgb(125, 185, 250),
+	AnchorPoint = Vector2.new(0, 1),
+	Size = UDim2.new(1, 0, 0, 1),
+	Position = UDim2.new(0, 0, 1, 0),
+})
+gui.cancelButton = create("TextButton", gui.popup, {
+	TextWrapped = true,
+	TextSize = 15,
+	TextColor3 = rgb(155, 155, 155),
+	BackgroundColor3 = rgb(25, 25, 35),
+	FontFace = font(FONT_MAIN, "Bold"),
+	Size = UDim2.new(0, 110, 0, 30),
+	LayoutOrder = 2,
+	Text = "Do Not Close It",
+	Position = UDim2.new(0, 130, 0, 90),
+})
+gui.cancelCorner = create("UICorner", gui.cancelButton, {
+	CornerRadius = UDim.new(0, 10),
+})
+gui.cancelStroke = create("UIStroke", gui.cancelButton, {
+	Color = rgb(230, 235, 240),
+	ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+	BorderStrokePosition = Enum.BorderStrokePosition.Center,
+})
+gui.cancelShadow = create("UIShadow", gui.cancelButton, {
+	BlurRadius = UDim.new(0, 10),
+	Color = rgb(25, 25, 35),
+})
+gui.popupDrag = create("UIDragDetector", gui.popup, {
+	BoundingBehavior = Enum.UIDragDetectorBoundingBehavior.EntireObject,
+	BoundingUI = gui.popupGui,
+})
+gui.popupScale = create("UIScale", gui.popupGui, {
+	Scale = 0,
+})
+
+----------------------------------------------------------------------
+-- Window behaviour
+----------------------------------------------------------------------
+local function tween(object, info, goal)
+	TweenService:Create(object, info, goal):Play()
+end
+
+local function showTooltip()
+	if tooltipShown then
+		return
+	end
+	tooltipShown = true
+	tween(gui.tooltip, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+		GroupTransparency = 0,
+		Position = UDim2.new(0, -42, 0, 62),
+	})
+end
+
+local function hideTooltip()
+	if not tooltipShown then
+		return
+	end
+	tooltipShown = false
+	tween(gui.tooltip, TweenInfo.new(0.2, Enum.EasingStyle.Quad), {
+		GroupTransparency = 1,
+		Position = UDim2.new(0, -42, 0, 52),
+	})
+end
+
+local function queueShowTooltip()
+	hoverId = hoverId + 1
+	local id = hoverId
+	task.delay(0.5, function()
+		if id == hoverId and hovering then
+			showTooltip()
+		end
+	end)
+end
+
+local function queueHideTooltip()
+	hoverId = hoverId + 1
+	local id = hoverId
+	task.delay(0, function()
+		if id == hoverId and not hovering then
+			hideTooltip()
+		end
+	end)
+end
+
+local function openPopup()
+	tween(gui.popupScale, TweenInfo.new(0.5, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), { Scale = uiScale })
+	gui.closeButton.Visible = false
+end
+
+local function closePopup()
+	tween(gui.popupScale, TweenInfo.new(0.5, Enum.EasingStyle.Exponential, Enum.EasingDirection.In), { Scale = 0 })
+	gui.closeButton.Visible = true
+end
+
+local function toggleWindow()
+	if closed then
+		return
+	end
+	uiVisible = not uiVisible
+	if uiVisible then
+		tween(gui.scale, TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.Out), { Scale = uiScale })
+		gui.topbarGui.Enabled = false
+		gui.topbarButton.Visible = false
+	else
+		tween(gui.scale, TweenInfo.new(0.5, Enum.EasingStyle.Exponential, Enum.EasingDirection.In), { Scale = 0 })
+		gui.topbarGui.Enabled = true
+		gui.topbarButton.Visible = true
+		hideTooltip()
+		if gui.topbarHover then
+			gui.topbarHover.Visible = false
+		end
+	end
+	gui.minimizeButton.Visible = uiVisible
+end
+
+gui.topbarButton.BackgroundTransparency = 0.08 * GuiService.PreferredTransparency
+track(GuiService:GetPropertyChangedSignal("PreferredTransparency"):Connect(function()
+	if closed then
+		return
+	end
+	gui.topbarButton.BackgroundTransparency = 0.08 * GuiService.PreferredTransparency
+end))
+
+uiScale = math.clamp(UserInputService.TouchEnabled and config.tscale or config.dscale, 1, 5)
+gui.scale.Scale = uiScale
+gui.popupScale.Scale = 0
+
+if (UserInputService.KeyboardEnabled or UserInputService.MouseEnabled) and not UserInputService.TouchEnabled then
+	track(gui.topbarButton.MouseEnter:Connect(function()
+		hovering = true
+		if gui.topbarHover then
+			gui.topbarHover.Visible = true
+		end
+		queueShowTooltip()
+	end))
+	track(gui.topbarButton.MouseLeave:Connect(function()
+		hovering = false
+		if gui.topbarHover then
+			gui.topbarHover.Visible = false
+		end
+		queueHideTooltip()
+	end))
+elseif UserInputService.TouchEnabled then
+	track(gui.topbarButton.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			hovering = true
+			queueShowTooltip()
+		end
+	end))
+	track(gui.topbarButton.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.Touch then
+			hovering = false
+			queueHideTooltip()
+		end
+	end))
+end
+
+----------------------------------------------------------------------
+-- Saving and themes
+----------------------------------------------------------------------
+local function saveSettings()
+	if writefile then
+		pcall(writefile, SETTINGS_FILE, table.concat({
+			config.gain,
+			keys.fly.Name,
+			keys.theme.Name,
+			keys.minii.Name,
+			keys.close.Name,
+			config.speed,
+			config.dscale,
+			config.tscale,
+			tostring(isDark),
+			keys.cfly.Name,
+		}, "\n"))
+	end
+end
+
+-- Theme icon animation: `from` -> sync icon -> `to`.
+local function crossfadeIcons(from, sync, to)
+	local info = TweenInfo.new(0.25, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+	themeBusy = true
+	tween(from, info, { ImageTransparency = 1 })
+	tween(sync, info, { ImageTransparency = 0 })
+	task.wait(info.Time)
+	if closed then
+		themeBusy = false
+		return
+	end
+	tween(sync, info, { ImageTransparency = 1 })
+	tween(to, info, { ImageTransparency = 0 })
+	task.wait(info.Time)
+	themeBusy = false
+end
+
+-- List of {instance, property, colour} for everything in the window.
+local function snapshotColors()
+	local snapshot = {}
+	for _, object in ipairs(gui.main:GetDescendants()) do
+		for _, property in ipairs({ "BackgroundColor3", "TextColor3", "ImageColor3", "PlaceholderColor3", "Color" }) do
+			local ok, value = pcall(function()
+				return object[property]
+			end)
+			if ok and typeof(value) == "Color3" then
+				snapshot[#snapshot + 1] = { object, property, value }
+			end
+		end
+	end
+	return snapshot
+end
+
+-- The new colours are already applied: put the old ones back and tween to the new ones.
+local function animateColors(snapshot, oldGradient, newGradient)
+	local info = TweenInfo.new(0.5, Enum.EasingStyle.Sine, Enum.EasingDirection.Out)
+	for _, entry in ipairs(snapshot) do
+		local object, property, oldColor = entry[1], entry[2], entry[3]
+		if object[property] ~= oldColor then
+			local newColor = object[property]
+			object[property] = oldColor
+			entry[3] = newColor
+			tween(object, info, { [property] = newColor })
+		end
+	end
+
+	gui.flyGradient.Color = oldGradient
+	local progress = Instance.new("NumberValue")
+	progress.Changed:Connect(function(alpha)
+		gui.flyGradient.Color = ColorSequence.new(
+			oldGradient.Keypoints[1].Value:Lerp(newGradient.Keypoints[1].Value, alpha),
+			oldGradient.Keypoints[2].Value:Lerp(newGradient.Keypoints[2].Value, alpha)
+		)
+	end)
+	tween(progress, info, { Value = 1 })
+	task.delay(info.Time, function()
+		progress:Destroy()
+	end)
+end
+
+local function applyLightPopup()
+	gui.popup.BackgroundColor3 = rgb(255, 255, 255)
+	gui.popupShadow.Color = rgb(255, 255, 255)
+	gui.popupShadow.BlurRadius = UDim.new(0, 5)
+	gui.popupShadow.Transparency = 0.75
+	gui.popupShadow.Spread = UDim2.new(0, 5, 0, 5)
+	gui.popupMessage.BackgroundColor3 = rgb(250, 250, 250)
+	gui.popupMessage.TextColor3 = rgb(25, 25, 25)
+	gui.popupMessageShadow.Color = rgb(210, 210, 210)
+	gui.popupMessageShadow.BlurRadius = UDim.new(0, 5)
+	gui.popupMessageShadow.Transparency = 0.5
+	gui.popupMessageShadow.Spread = gui.shadowDefaults.Spread
+	gui.popupMessageStroke.Enabled = true
+	gui.confirmButton.BackgroundColor3 = rgb(255, 255, 255)
+	gui.confirmButton.TextColor3 = rgb(255, 255, 255)
+	gui.confirmButton.FontFace = font(FONT_MAIN, "SemiBold")
+	gui.confirmGradient.Enabled = true
+	gui.confirmStroke.Enabled = true
+	gui.confirmText.Visible = true
+	gui.confirmShadow.Color = rgb(75, 150, 250)
+	gui.confirmShadow.BlurRadius = UDim.new(0, 5)
+	gui.confirmShadow.Transparency = 0.5
+	gui.confirmShadow.Spread = UDim2.fromOffset(1, 1)
+	gui.popupHeader.BackgroundColor3 = rgb(250, 250, 250)
+	gui.popupTitle.TextColor3 = rgb(25, 25, 25)
+	gui.popupTitle.FontFace = font(FONT_MAIN, "Medium")
+	gui.popupHeaderShadow.Transparency = 1
+	gui.popupHeaderLine.Visible = true
+	gui.cancelButton.BackgroundColor3 = rgb(245, 245, 245)
+	gui.cancelButton.TextColor3 = rgb(125, 125, 125)
+	gui.cancelButton.FontFace = font(FONT_MAIN, "SemiBold")
+	gui.cancelStroke.Enabled = true
+	gui.cancelShadow.Color = rgb(200, 200, 200)
+	gui.cancelShadow.BlurRadius = UDim.new(0, 5)
+	gui.cancelShadow.Transparency = 0.5
+	gui.cancelShadow.Spread = gui.shadowDefaults.Spread
+end
+
+local function applyDarkPopup()
+	gui.popup.BackgroundColor3 = rgb(35, 35, 45)
+	gui.popupShadow.Color = rgb(35, 35, 45)
+	gui.popupShadow.BlurRadius = UDim.new(0, 10)
+	gui.popupShadow.Transparency = gui.shadowDefaults.Transparency
+	gui.popupShadow.Spread = gui.shadowDefaults.Spread
+	gui.popupMessage.BackgroundColor3 = rgb(25, 25, 35)
+	gui.popupMessage.TextColor3 = rgb(220, 225, 225)
+	gui.popupMessageShadow.Color = rgb(25, 25, 35)
+	gui.popupMessageShadow.BlurRadius = UDim.new(0, 10)
+	gui.popupMessageShadow.Transparency = gui.shadowDefaults.Transparency
+	gui.popupMessageShadow.Spread = gui.shadowDefaults.Spread
+	gui.popupMessageStroke.Enabled = false
+	gui.confirmButton.BackgroundColor3 = rgb(55, 55, 65)
+	gui.confirmButton.TextColor3 = rgb(200, 200, 200)
+	gui.confirmButton.FontFace = font(FONT_MAIN, "Bold")
+	gui.confirmGradient.Enabled = false
+	gui.confirmStroke.Enabled = false
+	gui.confirmText.Visible = false
+	gui.confirmShadow.Color = rgb(55, 55, 65)
+	gui.confirmShadow.BlurRadius = UDim.new(0, 10)
+	gui.confirmShadow.Transparency = gui.shadowDefaults.Transparency
+	gui.confirmShadow.Spread = gui.shadowDefaults.Spread
+	gui.popupHeader.BackgroundColor3 = rgb(25, 25, 35)
+	gui.popupTitle.TextColor3 = rgb(220, 225, 225)
+	gui.popupTitle.FontFace = font(FONT_MAIN, "SemiBold")
+	gui.popupHeaderShadow.Transparency = gui.shadowDefaults.Transparency
+	gui.popupHeaderLine.Visible = false
+	gui.cancelButton.BackgroundColor3 = rgb(25, 25, 35)
+	gui.cancelButton.TextColor3 = rgb(155, 155, 155)
+	gui.cancelButton.FontFace = font(FONT_MAIN, "Bold")
+	gui.cancelStroke.Enabled = false
+	gui.cancelShadow.Color = rgb(25, 25, 35)
+	gui.cancelShadow.BlurRadius = UDim.new(0, 10)
+	gui.cancelShadow.Transparency = gui.shadowDefaults.Transparency
+	gui.cancelShadow.Spread = gui.shadowDefaults.Spread
+end
+
+local function applyLightWindow()
+	gui.lightIcon.ImageColor3 = rgb(135, 140, 155)
+	gui.syncIcon.ImageColor3 = rgb(135, 140, 155)
+	gui.darkIcon.ImageColor3 = rgb(135, 140, 155)
+	gui.header.BackgroundColor3 = rgb(250, 250, 250)
+	gui.headerLine.BackgroundColor3 = rgb(125, 185, 250)
+	gui.closeIcon.ImageColor3 = rgb(135, 140, 155)
+	gui.minimizeIcon.ImageColor3 = rgb(135, 140, 155)
+	gui.title.BackgroundColor3 = rgb(255, 255, 255)
+	gui.title.TextColor3 = rgb(25, 25, 25)
+	gui.titleIcon.BackgroundColor3 = rgb(255, 255, 255)
+	gui.body.BackgroundColor3 = rgb(255, 255, 255)
+	gui.speedCard.BackgroundColor3 = rgb(250, 250, 255)
+	gui.speedCardShadow.Color = rgb(200, 200, 200)
+	gui.speedCardStroke.Color = rgb(235, 240, 245)
+	gui.speedHint.TextColor3 = rgb(25, 25, 25)
+	gui.speedBox.PlaceholderColor3 = rgb(75, 90, 90)
+	gui.speedBox.TextColor3 = rgb(25, 25, 25)
+	gui.speedBox.BackgroundColor3 = rgb(255, 255, 255)
+	gui.speedBoxShadow.Color = rgb(200, 200, 200)
+	gui.speedBoxStroke.Color = rgb(170, 200, 250)
+	gui.bodyShadow.Color = rgb(255, 255, 255)
+	gui.speedLabel.BackgroundColor3 = rgb(245, 245, 250)
+	gui.speedLabel.TextColor3 = rgb(100, 120, 120)
+	gui.speedLabelShadow.Color = rgb(200, 200, 200)
+	gui.speedLabelStroke.Color = rgb(230, 235, 240)
+	gui.flyButton.TextColor3 = rgb(0, 0, 0)
+	gui.flyButton.BackgroundColor3 = rgb(255, 255, 255)
+	gui.flyGradient.Color = ColorSequence.new({ColorSequenceKeypoint.new(0, rgb(50, 120, 255)), ColorSequenceKeypoint.new(1, rgb(75, 150, 250))})
+	gui.flyButtonStroke.Color = rgb(75, 150, 250)
+	gui.flyButtonShadow.Color = rgb(75, 150, 250)
+	gui.footer.BackgroundColor3 = rgb(250, 250, 250)
+	gui.footerLine.BackgroundColor3 = rgb(240, 240, 245)
+	gui.credit.TextColor3 = rgb(135, 140, 150)
+	gui.version.BackgroundColor3 = rgb(235, 240, 255)
+	gui.version.TextColor3 = rgb(75, 150, 255)
+	gui.versionStroke.Color = rgb(220, 230, 250)
+	gui.cflyIcon.ImageColor3 = rgb(135, 140, 155)
+end
+
+local function applyDarkWindow()
+	gui.lightIcon.ImageColor3 = rgb(200, 200, 205)
+	gui.syncIcon.ImageColor3 = rgb(200, 200, 205)
+	gui.darkIcon.ImageColor3 = rgb(200, 200, 205)
+	gui.header.BackgroundColor3 = rgb(25, 25, 35)
+	gui.headerLine.BackgroundColor3 = rgb(50, 50, 60)
+	gui.closeIcon.ImageColor3 = rgb(200, 200, 205)
+	gui.minimizeIcon.ImageColor3 = rgb(200, 200, 205)
+	gui.title.BackgroundColor3 = rgb(25, 25, 35)
+	gui.title.TextColor3 = rgb(240, 240, 245)
+	gui.titleIcon.BackgroundColor3 = rgb(25, 25, 35)
+	gui.body.BackgroundColor3 = rgb(40, 40, 50)
+	gui.speedCard.BackgroundColor3 = rgb(35, 35, 45)
+	gui.speedCardShadow.Color = rgb(30, 30, 40)
+	gui.speedCardStroke.Color = rgb(30, 30, 40)
+	gui.speedHint.TextColor3 = rgb(200, 205, 210)
+	gui.speedBox.PlaceholderColor3 = rgb(130, 135, 145)
+	gui.speedBox.TextColor3 = rgb(240, 240, 245)
+	gui.speedBox.BackgroundColor3 = rgb(30, 30, 40)
+	gui.speedBoxShadow.Color = rgb(35, 35, 45)
+	gui.speedBoxStroke.Color = rgb(35, 35, 45)
+	gui.bodyShadow.Color = rgb(40, 40, 50)
+	gui.speedLabel.BackgroundColor3 = rgb(50, 50, 60)
+	gui.speedLabel.TextColor3 = rgb(160, 165, 175)
+	gui.speedLabelShadow.Color = rgb(45, 45, 55)
+	gui.speedLabelStroke.Color = rgb(45, 45, 55)
+	gui.flyButton.TextColor3 = rgb(255, 255, 255)
+	gui.flyButton.BackgroundColor3 = rgb(30, 150, 250)
+	gui.flyGradient.Color = ColorSequence.new({ColorSequenceKeypoint.new(0, rgb(25, 135, 245)), ColorSequenceKeypoint.new(1, rgb(45, 165, 250))})
+	gui.flyButtonStroke.Color = rgb(0, 80, 180)
+	gui.flyButtonShadow.Color = rgb(0, 80, 180)
+	gui.footer.BackgroundColor3 = rgb(25, 25, 35)
+	gui.footerLine.BackgroundColor3 = rgb(50, 50, 60)
+	gui.credit.TextColor3 = rgb(145, 150, 160)
+	gui.version.BackgroundColor3 = rgb(45, 50, 65)
+	gui.version.TextColor3 = rgb(125, 130, 150)
+	gui.versionStroke.Color = rgb(35, 40, 55)
+	gui.cflyIcon.ImageColor3 = rgb(200, 200, 205)
+end
+
+local function toggleTheme()
+	if closed or themeBusy then
+		return
+	end
+	local snapshot = snapshotColors()
+	local oldGradient = gui.flyGradient.Color
+	if isDark then
+		isDark = false
+		task.spawn(crossfadeIcons, gui.darkIcon, gui.syncIcon, gui.lightIcon)
+		applyLightWindow()
+		applyLightPopup()
+	else
+		isDark = true
+		task.spawn(crossfadeIcons, gui.lightIcon, gui.syncIcon, gui.darkIcon)
+		applyDarkWindow()
+		applyDarkPopup()
+	end
+	animateColors(snapshot, oldGradient, gui.flyGradient.Color)
+	saveSettings()
+	config.dark = isDark
+end
+
+applyLightPopup()
+
+----------------------------------------------------------------------
+-- Flight
+----------------------------------------------------------------------
+local stopFlying
+
+local function releaseHead()
+	if headAnchored and character then
+		headAnchored = false
+		local head = character:FindFirstChild("Head")
+		if head then
+			character:FindFirstChild("Head").Anchored = false
+		end
+	end
+end
+
+local function toggleCFrameFly()
+	if closed then
+		return
+	end
+	cframeFly = not cframeFly
+	gui.cflyIcon.Image = cframeFly and CFLY_ON_ICON or CFLY_OFF_ICON
+	if not cframeFly then
+		releaseHead()
+	end
+end
+
+local function setCharacter(newCharacter)
+	if closed or Players.LocalPlayer.Character ~= newCharacter or character == newCharacter then
+		return
+	end
+	characterId = characterId + 1
+	rootPart, character, humanoid = nil, newCharacter, nil
+	local id = characterId
+	local newRoot = newCharacter:WaitForChild("HumanoidRootPart")
+	local newHumanoid = newCharacter:WaitForChild("Humanoid")
+	if closed or id ~= characterId or Players.LocalPlayer.Character ~= newCharacter then
+		return
+	end
+	rootPart, humanoid = newRoot, newHumanoid
+end
+
+-- The part to push: the vehicle seat you are driving, otherwise your root part.
+local function getFlightPart()
+	if closed or Players.LocalPlayer.Character ~= character or not rootPart or not humanoid or not rootPart.Parent or not humanoid.Parent then
+		return nil
+	end
+	if humanoid.SeatPart and humanoid.SeatPart:IsA("VehicleSeat") then
+		return humanoid.SeatPart
+	end
+	return rootPart
+end
+
+-- Humanoid state from before flying, restored by stopFlying.
+local savedHumanoid, savedPlatformStand, savedFreefall, savedFallingDown
+
+function stopFlying()
+	if linearVelocity then
+		linearVelocity:Destroy()
+		linearVelocity = nil
+	end
+	if alignOrientation then
+		alignOrientation:Destroy()
+		alignOrientation = nil
+	end
+	if attachment then
+		attachment:Destroy()
+		attachment = nil
+	end
+	if savedHumanoid then
+		savedHumanoid.PlatformStand = savedPlatformStand
+		savedHumanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, savedFreefall)
+		savedHumanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, savedFallingDown)
+		savedHumanoid, savedPlatformStand, savedFreefall, savedFallingDown = nil, nil, nil, nil
+	end
+	for key in pairs(held) do
+		held[key] = false
+	end
+	velocity = Vector3.zero
+	releaseHead()
+	gui.flying.Value = false
+	gui.unflyIcon.Visible = false
+	gui.flyIcon.Visible = true
+	gui.flyText.Text = "Fly"
+end
+
+local function startFlying()
+	if closed or attachment or linearVelocity or alignOrientation then
+		return
+	end
+	local part = getFlightPart()
+	if not part then
+		stopFlying()
+		return
+	end
+	local inVehicle = part:IsA("VehicleSeat")
+	savedHumanoid = humanoid
+	savedPlatformStand = humanoid.PlatformStand
+	savedFreefall = humanoid:GetStateEnabled(Enum.HumanoidStateType.Freefall)
+	savedFallingDown = humanoid:GetStateEnabled(Enum.HumanoidStateType.FallingDown)
+
+	local ok = pcall(function()
+		if not inVehicle then
+			humanoid:ChangeState(Enum.HumanoidStateType.Freefall)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, false)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+		end
+		attachment = Instance.new("Attachment")
+		linearVelocity = Instance.new("LinearVelocity")
+		alignOrientation = Instance.new("AlignOrientation")
+		linearVelocity.MaxForce = inVehicle and 10000000 or 1000000
+		linearVelocity.VectorVelocity = Vector3.zero
+		linearVelocity.RelativeTo = Enum.ActuatorRelativeTo.World
+		alignOrientation.Mode = Enum.OrientationAlignmentMode.OneAttachment
+		alignOrientation.Responsiveness = 200
+		alignOrientation.MaxTorque = inVehicle and 10000000 or 1000000
+		alignOrientation.CFrame = part.CFrame
+		humanoid.PlatformStand = not inVehicle
+		attachment.Parent = part
+		linearVelocity.Attachment0 = attachment
+		linearVelocity.Parent = part
+		alignOrientation.Attachment0 = attachment
+		alignOrientation.Parent = part
+	end)
+	if not ok then
+		warn("error code: 67")
+		stopFlying()
+		return
+	end
+
+	gui.flying.Value = true
+	gui.unflyIcon.Visible = true
+	gui.flyIcon.Visible = false
+	gui.flyText.Text = "Unfly"
+end
+
+local function onRenderStepped(dt)
+	if closed then
+		return
+	end
+	if config.dark ~= isDark and not themeBusy then
+		toggleTheme()
+	end
+	if not gui.flying.Value then
+		return
+	end
+	local camera = workspace.CurrentCamera or startCamera
+	local part = getFlightPart()
+	if not camera or not part or not linearVelocity or not alignOrientation then
+		return
+	end
+
+	-- Entered or left a vehicle: move the constraints to the new part.
+	if attachment and attachment.Parent ~= part then
+		local inVehicle = part:IsA("VehicleSeat")
+		if humanoid then
+			humanoid.PlatformStand = not inVehicle
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.Freefall, inVehicle)
+			humanoid:SetStateEnabled(Enum.HumanoidStateType.FallingDown, inVehicle)
+		end
+		linearVelocity.MaxForce = inVehicle and 10000000 or 1000000
+		alignOrientation.MaxTorque = inVehicle and 10000000 or 1000000
+		attachment.Parent = part
+		linearVelocity.Parent = part
+		alignOrientation.Parent = part
+	end
+
+	local direction = Vector3.zero
+	if held[Enum.KeyCode.W] then
+		direction = direction + camera.CFrame.LookVector
+	end
+	if held[Enum.KeyCode.S] then
+		direction = direction - camera.CFrame.LookVector
+	end
+	if held[Enum.KeyCode.A] then
+		direction = direction - camera.CFrame.RightVector
+	end
+	if held[Enum.KeyCode.D] then
+		direction = direction + camera.CFrame.RightVector
+	end
+	if held[Enum.KeyCode.Q] then
+		direction = direction - UP
+	end
+	if held[Enum.KeyCode.E] then
+		direction = direction + UP
+	end
+
+	-- No WASD held but the humanoid wants to move (thumbstick): steer relative to the camera.
+	if humanoid and humanoid.MoveDirection ~= Vector3.zero and direction.X == 0 and direction.Z == 0 then
+		local look = Vector3.new(camera.CFrame.LookVector.X, 0, camera.CFrame.LookVector.Z)
+		local right = Vector3.new(camera.CFrame.RightVector.X, 0, camera.CFrame.RightVector.Z)
+		if look ~= Vector3.zero and right ~= Vector3.zero then
+			look = look.Unit
+			right = right.Unit
+			local forward = camera.CFrame.LookVector * humanoid.MoveDirection:Dot(look)
+			local sideways = (camera.CFrame * CFrame.new(
+				humanoid.MoveDirection:Dot(right),
+				humanoid.MoveDirection:Dot(look) * 0.2,
+				0
+			)).Position - camera.CFrame.Position
+			direction = direction + (forward + sideways)
+		end
+	end
+
+	local target = direction ~= Vector3.zero and direction.Unit * config.speed or Vector3.zero
+	velocity = velocity:Lerp(target, math.clamp(dt * 9 * config.gain, 0, 1))
+
+	if cframeFly and character:FindFirstChild("Head") and part == rootPart then
+		linearVelocity.VectorVelocity = Vector3.zero
+		if not character:FindFirstChild("Head").Anchored then
+			character:FindFirstChild("Head").Anchored = true
+			headAnchored = true
+		end
+		character:FindFirstChild("Head").CFrame = CFrame.new(character:FindFirstChild("Head").Position + velocity * dt)
+			* (camera.CFrame - camera.CFrame.Position)
+	else
+		linearVelocity.VectorVelocity = velocity
+		releaseHead()
+	end
+	alignOrientation.CFrame = camera.CFrame
+end
+
+-- Stops flying, disconnects everything and removes the GUI.
+local function destroyScript()
+	if closed then
+		return
+	end
+	closed = true
+	characterId = characterId + 1
+	if stopFlying then
+		stopFlying()
+	end
+	for i = #connections, 1, -1 do
+		connections[i]:Disconnect()
+		connections[i] = nil
+	end
+	character, humanoid, rootPart = nil, nil, nil
+	task.wait(0.125)
+	tween(gui.scale, TweenInfo.new(1, Enum.EasingStyle.Exponential, Enum.EasingDirection.In), { Scale = 0 })
+	tween(gui.popupScale, TweenInfo.new(0.5, Enum.EasingStyle.Exponential, Enum.EasingDirection.In), { Scale = 0 })
+	task.wait(1.125)
+	if gui.mobileGui then
+		gui.mobileGui:Destroy()
+	end
+	gui.topbarGui:Destroy()
+	gui.topbarButton:Destroy()
+	gui.main:Destroy()
+	task.wait(0.5)
+	getgenv().DFL = false
+end
+
+----------------------------------------------------------------------
+-- Connections
+----------------------------------------------------------------------
+
+-- LeftCtrl + key shortcuts
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if closed or gameProcessed then
+		return
+	end
+	if not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+		return
+	end
+	if input.KeyCode == keys.close then
+		if gui.closeButton.Visible then
+			openPopup()
+		else
+			closePopup()
+		end
+	elseif input.KeyCode == keys.theme then
+		toggleTheme()
+	elseif input.KeyCode == keys.minii then
+		toggleWindow()
+	end
+end))
+
+track(gui.themeButton.Activated:Connect(toggleTheme))
+track(gui.cflyButton.Activated:Connect(toggleCFrameFly))
+track(gui.closeButton.Activated:Connect(openPopup))
+
+track(gui.speedBox:GetPropertyChangedSignal("Text"):Connect(function()
+	local speed = tonumber(gui.speedBox.Text)
+	if speed and speed > 0 then
+		speed = math.clamp(speed, 1, MAX_SPEED)
+		config.speed = speed
+		gui.speedLabel.Text = tostring(speed) .. " SPS"
+		if tonumber(gui.speedBox.Text) > MAX_SPEED then
+			gui.speedBox.Text = tostring(speed)
+		end
+	end
+end))
+track(gui.speedBox.FocusLost:Connect(function()
+	gui.speedBox.Text = tostring(config.speed)
+	saveSettings()
+end))
+
+gui.confirmButton.Activated:Connect(destroyScript)
+track(gui.cancelButton.Activated:Connect(closePopup))
+track(gui.topbarButton.Activated:Connect(toggleWindow))
+track(gui.minimizeButton.Activated:Connect(toggleWindow))
+
+track(gui.flyButton.Activated:Connect(function()
+	if closed then
+		return
+	end
+	gui.flying.Value = not gui.flying.Value
+end))
+track(gui.flying:GetPropertyChangedSignal("Value"):Connect(function()
+	if closed then
+		return
+	end
+	if gui.flying.Value then
+		startFlying()
+	else
+		stopFlying()
+	end
+end))
+
+track(Players.LocalPlayer.CharacterRemoving:Connect(function(oldCharacter)
+	if closed or oldCharacter ~= character then
+		return
+	end
+	characterId = characterId + 1
+	stopFlying()
+	rootPart, character, humanoid = nil, nil, nil
+end))
+track(Players.LocalPlayer.CharacterAdded:Connect(function(newCharacter)
+	if closed or Players.LocalPlayer.Character ~= newCharacter or character == newCharacter then
+		return
+	end
+	stopFlying()
+	setCharacter(newCharacter)
+end))
+
+-- Plain hotkeys and movement keys
+track(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if closed or gameProcessed then
+		return
+	end
+	if input.KeyCode == keys.fly and not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+		gui.flying.Value = not gui.flying.Value
+	elseif input.KeyCode == keys.cfly and not UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then
+		toggleCFrameFly()
+	elseif held[input.KeyCode] ~= nil then
+		held[input.KeyCode] = true
+	end
+end))
+track(UserInputService.InputEnded:Connect(function(input)
+	if held[input.KeyCode] ~= nil then
+		held[input.KeyCode] = false
+	end
+end))
+track(UserInputService.WindowFocusReleased:Connect(function()
+	for key in pairs(held) do
+		held[key] = false
+	end
+end))
+
+if Players.LocalPlayer.Character then
+	task.spawn(setCharacter, Players.LocalPlayer.Character)
+end
+
+-- Up / down buttons for touch devices
+if UserInputService.TouchEnabled then
+	gui.mobileGui = create("ScreenGui", CoreGui, {
+		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+		ResetOnSpawn = false,
+	})
+	gui.upButton = create("TextButton", gui.mobileGui, {
+		TextSize = 20,
+		TextColor3 = rgb(255, 255, 255),
+		BackgroundColor3 = rgb(0, 0, 0),
+		BackgroundTransparency = 0.75,
+		FontFace = font(FONT_MAIN, "Bold"),
+		AnchorPoint = Vector2.new(1, 1),
+		Size = UDim2.new(0, 50, 0, 50),
+		Position = UDim2.new(1, -35, 1, -155),
+		Text = "↑",
+		Visible = false,
+	})
+	gui.upCorner = create("UICorner", gui.upButton, {
+		CornerRadius = UDim.new(0, 10),
+	})
+	gui.downButton = create("TextButton", gui.mobileGui, {
+		TextSize = 20,
+		TextColor3 = rgb(255, 255, 255),
+		BackgroundColor3 = rgb(0, 0, 0),
+		BackgroundTransparency = 0.75,
+		FontFace = font(FONT_MAIN, "Bold"),
+		AnchorPoint = Vector2.new(1, 1),
+		Size = UDim2.new(0, 50, 0, 50),
+		Position = UDim2.new(1, -35, 1, -100),
+		Text = "↓",
+		Visible = false,
+	})
+	gui.downCorner = create("UICorner", gui.downButton, {
+		CornerRadius = UDim.new(0, 10),
+	})
+
+	local function bindHold(button, keyCode)
+		track(button.InputBegan:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				held[keyCode] = true
+			end
+		end))
+		track(button.InputEnded:Connect(function(input)
+			if input.UserInputType == Enum.UserInputType.Touch then
+				held[keyCode] = false
+			end
+		end))
+	end
+	bindHold(gui.upButton, Enum.KeyCode.E)
+	bindHold(gui.downButton, Enum.KeyCode.Q)
+
+	local function updateMobileButtons()
+		local visible = gui.flying.Value and UserInputService:GetLastInputType() == Enum.UserInputType.Touch
+		gui.upButton.Visible = visible
+		gui.downButton.Visible = visible
+	end
+	track(gui.flying:GetPropertyChangedSignal("Value"):Connect(updateMobileButtons))
+	track(UserInputService.LastInputTypeChanged:Connect(updateMobileButtons))
+end
+
+track(RunService.RenderStepped:Connect(onRenderStepped))
