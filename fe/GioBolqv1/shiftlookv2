@@ -1,0 +1,320 @@
+-- https://rawscripts.net/raw/Universal-Script-Shiftlock-72866
+-- made by fedoratum.
+
+-- Gui to Lua
+-- Version: 3.2
+
+local oldGui = game.CoreGui:FindFirstChild("Shiftlock (StarterGui)")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- Instances:
+
+local ShiftlockStarterGui = Instance.new("ScreenGui")
+local ImageButton = Instance.new("ImageButton")
+
+local CenterCursor = Instance.new("ImageLabel")
+CenterCursor.Name = "ShiftLockCenterCursor"
+CenterCursor.Parent = ShiftlockStarterGui
+CenterCursor.AnchorPoint = Vector2.new(0.5, 0.5)
+CenterCursor.Position = UDim2.new(0.5, 0, 0.415, 0)
+CenterCursor.Size = UDim2.new(0, 18, 0, 18)
+CenterCursor.ScaleType = Enum.ScaleType.Fit
+CenterCursor.BackgroundTransparency = 1
+CenterCursor.Image = "rbxasset://textures/MouseLockedCursor.png"
+CenterCursor.Visible = false
+CenterCursor.ZIndex = 20
+
+--Properties:
+
+ShiftlockStarterGui.Name = "Shiftlock (StarterGui)"
+ShiftlockStarterGui.Parent = game.CoreGui
+ShiftlockStarterGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ShiftlockStarterGui.ResetOnSpawn = false
+
+ImageButton.Parent = ShiftlockStarterGui
+ImageButton.Active = true
+ImageButton.Draggable = true
+ImageButton.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+ImageButton.BackgroundTransparency = 1.000
+ImageButton.Position = UDim2.new(0.921914339, 0, 0.552375436, 0)
+ImageButton.Size = UDim2.new(0.0636147112, 0, 0.0661305636, 0)
+ImageButton.SizeConstraint = Enum.SizeConstraint.RelativeXX
+ImageButton.Image = "http://www.roblox.com/asset/?id=182223762"
+
+-- Scripts:
+
+local function TLQOYN_fake_script() -- ImageButton.ShiftGUI
+	local script = Instance.new('LocalScript', ImageButton)
+
+	local MobileCameraFramework = {}
+	local players = game:GetService("Players")
+	local runservice = game:GetService("RunService")
+	local CAS = game:GetService("ContextActionService")
+	local uis = game:GetService("UserInputService")
+
+	local player = players.LocalPlayer
+	local button = script.Parent
+
+	-- Visibility
+	local ismobile = uis.TouchEnabled
+	button.Visible = ismobile
+
+	local states = {
+		OFF = "rbxasset://textures/ui/mouseLock_off@2x.png",
+		ON = "rbxasset://textures/ui/mouseLock_on@2x.png"
+	}
+	local MAX_LENGTH = 900000
+	local ENABLED_OFFSET = CFrame.new(1.7, 0, 0)
+	local DISABLED_OFFSET = CFrame.new(-1.7, 0, 0)
+
+	local isShiftLockEnabled = false
+	local shiftLockConn = nil
+	local rootPos = Vector3.new(0, 0, 0)
+
+	local function SetCenterCursorVisible(visible)
+		CenterCursor.Visible = visible
+	end
+
+	local function GetCharacterParts()
+		local char = player.Character
+		if not char then return nil, nil end
+		local humanoid = char:FindFirstChildOfClass("Humanoid")
+		local root = humanoid and humanoid.RootPart or char:FindFirstChild("HumanoidRootPart")
+		return humanoid, root
+	end
+
+	local function UpdatePos()
+		local _, root = GetCharacterParts()
+		if root then
+			rootPos = root.Position
+		end
+	end
+
+	local function UpdateImage(STATE)
+		button.Image = states[STATE]
+	end
+
+	local function UpdateAutoRotate(BOOL)
+		local humanoid = GetCharacterParts()
+		if humanoid then
+			humanoid.AutoRotate = BOOL
+		end
+	end
+
+	local function GetUpdatedCameraCFrame()
+		local camera = workspace.CurrentCamera
+		if camera then
+			return CFrame.new(
+				rootPos,
+				Vector3.new(
+					camera.CFrame.LookVector.X * MAX_LENGTH,
+					rootPos.Y,
+					camera.CFrame.LookVector.Z * MAX_LENGTH
+				)
+			)
+		end
+	end
+
+	local function StepShiftlock()
+		local camera = workspace.CurrentCamera
+		local _, root = GetCharacterParts()
+		UpdatePos()
+		UpdateAutoRotate(false)
+		UpdateImage("ON")
+		SetCenterCursorVisible(true)
+
+		if root then
+			local targetCFrame = GetUpdatedCameraCFrame()
+			if targetCFrame then
+				root.CFrame = targetCFrame
+			end
+		end
+		if camera then
+			camera.CFrame = camera.CFrame * ENABLED_OFFSET
+		end
+	end
+
+	local function EnableShiftlock()
+		if isShiftLockEnabled then return end
+		isShiftLockEnabled = true
+		SetCenterCursorVisible(true)
+		UpdateImage("ON")
+
+		if shiftLockConn then
+			shiftLockConn:Disconnect()
+			shiftLockConn = nil
+		end
+		shiftLockConn = runservice.RenderStepped:Connect(StepShiftlock)
+	end
+
+	local function DisableShiftlock()
+		isShiftLockEnabled = false
+		SetCenterCursorVisible(false)
+
+		if shiftLockConn then
+			shiftLockConn:Disconnect()
+			shiftLockConn = nil
+		end
+
+		UpdatePos()
+		UpdateAutoRotate(true)
+		UpdateImage("OFF")
+
+		local camera = workspace.CurrentCamera
+		if camera then
+			camera.CFrame = camera.CFrame * DISABLED_OFFSET
+		end
+	end
+
+	local function ToggleShiftLock()
+		if isShiftLockEnabled then
+			DisableShiftlock()
+		else
+			EnableShiftlock()
+		end
+	end
+
+	UpdateImage("OFF")
+	SetCenterCursorVisible(false)
+
+	CAS:BindAction("ShiftLOCK", function(_, inputState)
+		if inputState == Enum.UserInputState.Begin then
+			ToggleShiftLock()
+		end
+	end, false, "On")
+	CAS:SetPosition("ShiftLOCK", UDim2.new(0.8, 0, 0.8, 0))
+
+	button.MouseButton1Click:Connect(ToggleShiftLock)
+
+	player.CharacterAdded:Connect(function()
+		if isShiftLockEnabled then
+			DisableShiftlock()
+		end
+	end)
+
+	return MobileCameraFramework
+end
+coroutine.wrap(TLQOYN_fake_script)()
+
+local function OMQRQRC_fake_script() -- ShiftlockStarterGui.LocalScript
+	local script = Instance.new('LocalScript', ShiftlockStarterGui)
+
+	local Players = game:GetService("Players")
+	local UserInputService = game:GetService("UserInputService")
+	local Settings = UserSettings()
+	local GameSettings = Settings.GameSettings
+	local ShiftLockController = {}
+	while not Players.LocalPlayer do
+		task.wait()
+	end
+	local LocalPlayer = Players.LocalPlayer
+	local Mouse = LocalPlayer:GetMouse()
+	local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+	local ScreenGui, InputCn
+	local IsShiftLockMode = true
+	local IsShiftLocked = true
+	local IsActionBound = false
+	local IsInFirstPerson = false
+	ShiftLockController.OnShiftLockToggled = Instance.new("BindableEvent")
+	local function isShiftLockMode()
+		return LocalPlayer.DevEnableMouseLock and GameSettings.ControlMode == Enum.ControlMode.MouseLockSwitch and LocalPlayer.DevComputerMovementMode ~= Enum.DevComputerMovementMode.ClickToMove and GameSettings.ComputerMovementMode ~= Enum.DevComputerMovementMode.ClickToMove and LocalPlayer.DevComputerMovementMode ~= Enum.DevComputerMovementMode.Scriptable
+	end
+	if not UserInputService.TouchEnabled then
+		IsShiftLockMode = isShiftLockMode()
+	end
+	local function onShiftLockToggled()
+		IsShiftLocked = not IsShiftLocked
+		ShiftLockController.OnShiftLockToggled:Fire()
+	end
+	local initialize = function()
+		print("enabled")
+	end
+	function ShiftLockController:IsShiftLocked()
+		return IsShiftLockMode and IsShiftLocked
+	end
+	function ShiftLockController:SetIsInFirstPerson(isInFirstPerson)
+		IsInFirstPerson = isInFirstPerson
+	end
+	local function disableShiftLock()
+		if ScreenGui then
+			ScreenGui.Parent = nil
+		end
+		IsShiftLockMode = false
+		Mouse.Icon = ""
+		if InputCn then
+			InputCn:Disconnect()
+			InputCn = nil
+		end
+		IsActionBound = false
+		ShiftLockController.OnShiftLockToggled:Fire()
+	end
+	local onShiftInputBegan = function(inputObject, isProcessed)
+		if isProcessed then
+			return
+		end
+		if inputObject.UserInputType ~= Enum.UserInputType.Keyboard or inputObject.KeyCode == Enum.KeyCode.LeftShift or inputObject.KeyCode == Enum.KeyCode.RightShift then
+		end
+	end
+	local function enableShiftLock()
+		IsShiftLockMode = isShiftLockMode()
+		if IsShiftLockMode then
+			if ScreenGui then
+				ScreenGui.Parent = PlayerGui
+			end
+			if IsShiftLocked then
+				ShiftLockController.OnShiftLockToggled:Fire()
+			end
+			if not IsActionBound then
+				InputCn = UserInputService.InputBegan:Connect(onShiftInputBegan)
+				IsActionBound = true
+			end
+		end
+	end
+	GameSettings.Changed:Connect(function(property)
+		if property == "ControlMode" then
+			if GameSettings.ControlMode == Enum.ControlMode.MouseLockSwitch then
+				enableShiftLock()
+			else
+				disableShiftLock()
+			end
+		elseif property == "ComputerMovementMode" then
+			if GameSettings.ComputerMovementMode == Enum.ComputerMovementMode.ClickToMove then
+				disableShiftLock()
+			else
+				enableShiftLock()
+			end
+		end
+	end)
+	LocalPlayer.Changed:Connect(function(property)
+		if property == "DevEnableMouseLock" then
+			if LocalPlayer.DevEnableMouseLock then
+				enableShiftLock()
+			else
+				disableShiftLock()
+			end
+		elseif property == "DevComputerMovementMode" then
+			if LocalPlayer.DevComputerMovementMode == Enum.DevComputerMovementMode.ClickToMove or LocalPlayer.DevComputerMovementMode == Enum.DevComputerMovementMode.Scriptable then
+				disableShiftLock()
+			else
+				enableShiftLock()
+			end
+		end
+	end)
+	LocalPlayer.CharacterAdded:Connect(function()
+		if not UserInputService.TouchEnabled then
+			initialize()
+		end
+	end)
+	if not UserInputService.TouchEnabled then
+		initialize()
+		if isShiftLockMode() then
+			InputCn = UserInputService.InputBegan:Connect(onShiftInputBegan)
+			IsActionBound = true
+		end
+	end
+	enableShiftLock()
+	return ShiftLockController
+end
+coroutine.wrap(OMQRQRC_fake_script)()
